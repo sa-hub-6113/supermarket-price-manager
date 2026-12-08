@@ -1,0 +1,126 @@
+// 静的検査（XSS 対策・秘密値・CSP 前提の確認）
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { join, dirname, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+function walk(dir, re, out = []) {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) walk(p, re, out);
+    else if (re.test(name)) out.push(p);
+  }
+  return out;
+}
+const read = (p) => readFileSync(p, 'utf8');
+const rel = (p) => relative(root, p);
+// コメントを除いたコード（静的検査の誤検出を防ぐ）
+const code = (p) => read(p).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
+
+const publicJs = walk(join(root, 'public'), /\.js$/);
+const libJs = walk(join(root, 'public', 'js', 'lib'), /\.js$/);
+
+test('public/**/*.js に innerHTML / outerHTML / insertAdjacentHTML / eval( / new Function が無い', () => {
+  assert.ok(publicJs.length > 20);
+  for (const f of publicJs) {
+    const s = code(f);
+    for (const bad of [/\binnerHTML\b/, /\bouterHTML\b/, /\binsertAdjacentHTML\b/, /\beval\s*\(/, /\bnew\s+Function\b/, /document\.write/]) {
+      assert.ok(!bad.test(s), `${rel(f)}: ${bad}`);
+    }
+  }
+});
+
+test('config.js に秘密値（GEMINI / service_role / sb_secret）が無い', () => {
+  const s = read(join(root, 'public', 'js', 'config.js'));
+  assert.ok(!/GEMINI/i.test(s));
+  assert.ok(!/service_role/i.test(s));
+  assert.ok(!/sb_secret/i.test(s));
+  assert.ok(!/VAPID_PRIVATE/i.test(s));
+});
+
+test('index.html にインライン <script>（src なし）・インライン style・on* 属性が無い', () => {
+  const s = read(join(root, 'public', 'index.html'));
+  const scripts = [...s.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+  assert.ok(scripts.length >= 1);
+  for (const [, attrs, body] of scripts) {
+    assert.ok(/\bsrc=/.test(attrs), 'script には src が必要');
+    assert.equal(body.trim(), '');
+  }
+  assert.ok(!/<style\b/i.test(s));
+  assert.ok(!/\sstyle=/i.test(s));
+  assert.ok(!/\son[a-z]+=/i.test(s));
+  assert.ok(s.includes('rel="manifest"'));
+  assert.ok(s.includes('name="theme-color"'));
+});
+
+test('lib/ が document / window / Buffer / process / fetch / localStorage を参照しない', () => {
+  for (const f of libJs) {
+    const s = code(f);
+    for (const bad of [/\bdocument\b/, /\bwindow\b/, /\bBuffer\b/, /\bprocess\b/, /\bfetch\s*\(/, /\blocalStorage\b/]) {
+      assert.ok(!bad.test(s), `${rel(f)}: ${bad}`);
+    }
+  }
+});
+
+test('netlify/functions/*.mjs の config に method が無い（L-9）', () => {
+  const fns = walk(join(root, 'netlify', 'functions'), /\.mjs$/);
+  assert.ok(fns.length >= 1);
+  for (const f of fns) {
+    const s = code(f);
+    const m = /export\s+const\s+config\s*=\s*\{([\s\S]*?)\}/.exec(s);
+    assert.ok(m, `${rel(f)}: config がない`);
+    assert.ok(!/\bmethod\b/.test(m[1]), `${rel(f)}: config に method`);
+  }
+  assert.match(read(join(root, 'netlify', 'functions', 'daily-job.mjs')), /schedule:\s*'0 22 \* \* \*'/);
+});
+
+test('style 属性を HTML/JS で使わない（CSP style-src self）', () => {
+  for (const f of publicJs) {
+    const s = code(f);
+    assert.ok(!/\.style\.\w+\s*=/.test(s), `${rel(f)}: element.style`);
+    assert.ok(!/['"]style['"]\s*:/.test(s), `${rel(f)}: style prop`);
+    assert.ok(!/setAttribute\(\s*['"]style/.test(s), `${rel(f)}: setAttribute style`);
+  }
+});
+
+test('外部 URL からスクリプト・スタイルを読み込まない', () => {
+  const html = read(join(root, 'public', 'index.html'));
+  assert.ok(!/(src|href)="https?:/i.test(html));
+  for (const f of publicJs) assert.ok(!/import\s[^;]*from\s+['"]https?:/.test(read(f)), rel(f));
+});
+
+test('P1 の公開物・設定ファイルがそろっている', () => {
+  for (const p of [
+    'public/manifest.webmanifest', 'public/sw.js', 'public/css/app.css',
+    'public/icons/icon-192.png', 'public/icons/icon-512.png', 'public/icons/icon-maskable-512.png',
+    'netlify.toml', 'supabase/migrations/0001_init.sql', 'supabase/seed_family.sql', 'supabase/checks/rls_check.sql',
+  ]) assert.ok(existsSync(join(root, p)), p);
+  const m = JSON.parse(read(join(root, 'public', 'manifest.webmanifest')));
+  assert.equal(m.name, 'スーパー価格メモ');
+  assert.equal(m.short_name, '価格メモ');
+  assert.equal(m.start_url, '/');
+  assert.equal(m.display, 'standalone');
+  assert.ok(m.icons.some((i) => i.purpose === 'maskable' && i.sizes === '512x512'));
+  const toml = read(join(root, 'netlify.toml'));
+  assert.ok(toml.includes("script-src 'self'"));
+  assert.ok(toml.includes('connect-src \'self\' https://*.supabase.co'));
+  // P1 の SW は fetch ハンドラを持たない
+  assert.ok(!/addEventListener\(\s*['"]fetch/.test(read(join(root, 'public', 'sw.js'))));
+});
+
+test('package.json に依存がない', () => {
+  const pkg = JSON.parse(read(join(root, 'package.json')));
+  assert.equal(pkg.type, 'module');
+  assert.equal(pkg.dependencies, undefined);
+  assert.equal(pkg.devDependencies, undefined);
+});
+
+test('ビューの href は #/ 始まりの内部リンクのみ', () => {
+  for (const f of walk(join(root, 'public', 'js', 'views'), /\.js$/)) {
+    for (const m of code(f).matchAll(/href:\s*(['"`])([^'"`]*)/g)) {
+      assert.ok(m[2].startsWith('#/'), `${rel(f)}: ${m[2]}`);
+    }
+  }
+});

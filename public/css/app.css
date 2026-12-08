@@ -1,0 +1,223 @@
+/* スーパー価格メモ: モバイル優先スタイル（360〜430px 基準、最大幅 640px） */
+:root {
+  --c-primary: #2e7d32;
+  --c-primary-dark: #1b5e20;
+  --c-primary-light: #e8f5e9;
+  --c-sale: #d32f2f;
+  --c-warn: #f9a825;
+  --c-warn-bg: #fff8e1;
+  --c-text: #212121;
+  --c-muted: #6b6b6b;
+  --c-border: #dcdcdc;
+  --c-bg: #f6f7f6;
+  --c-card: #ffffff;
+  --c-danger: #c62828;
+  --radius: 10px;
+  --tap: 44px;
+  --tabbar-h: 60px;
+  --font: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--c-text);
+  background: var(--c-bg);
+  padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 16px);
+}
+body.no-tabs { padding-bottom: 24px; }
+body.no-tabs .tabbar { display: none; }
+
+a { color: var(--c-primary-dark); }
+h1 { font-size: 1.3rem; margin: 0.5rem 0; }
+h2 { font-size: 1.05rem; margin: 1.25rem 0 0.5rem; }
+h3 { font-size: 1rem; margin: 0 0 0.5rem; }
+p { margin: 0.4rem 0; }
+[hidden] { display: none !important; }
+
+.app-header {
+  position: sticky; top: 0; z-index: 10;
+  background: var(--c-primary); color: #fff;
+  padding: 10px 16px;
+}
+.app-header .brand { color: #fff; text-decoration: none; font-weight: 700; }
+.app-main { max-width: 640px; margin: 0 auto; padding: 8px 12px; outline: none; }
+
+/* --- タブバー --- */
+.tabbar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+  display: flex; justify-content: center;
+  height: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom);
+  background: #fff; border-top: 1px solid var(--c-border);
+}
+.tab {
+  flex: 1; max-width: 160px; min-height: var(--tap);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  color: var(--c-muted); text-decoration: none; position: relative; font-size: 0.8rem;
+}
+.tab.active { color: var(--c-primary); font-weight: 700; }
+.tab-icon { font-size: 1.3rem; line-height: 1; }
+.tab-badge {
+  position: absolute; top: 4px; right: 30%;
+  background: var(--c-sale); color: #fff; border-radius: 9px; font-size: 0.7rem; padding: 0 5px;
+}
+
+/* --- 部品 --- */
+.card {
+  background: var(--c-card); border: 1px solid var(--c-border); border-radius: var(--radius);
+  padding: 12px; margin: 8px 0;
+}
+.list { list-style: none; margin: 0; padding: 0; }
+.row {
+  display: flex; align-items: center; gap: 8px; min-height: var(--tap);
+  padding: 10px 12px; background: var(--c-card); border-bottom: 1px solid var(--c-border);
+  color: inherit; text-decoration: none;
+}
+.row.highlight { background: var(--c-primary-light); }
+.row-inline { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.row-main { flex: 1; min-width: 0; }
+.row-title { font-weight: 600; overflow-wrap: anywhere; }
+.row-sub { color: var(--c-muted); font-size: 0.85rem; }
+.row-side { text-align: right; flex-shrink: 0; max-width: 50%; }
+.chev { color: var(--c-muted); font-size: 1.4rem; }
+.price { font-weight: 700; }
+.price .store { font-weight: 400; color: var(--c-muted); font-size: 0.85rem; }
+.unit-price { color: var(--c-muted); font-size: 0.85rem; }
+.big-price { font-size: 1.5rem; font-weight: 700; }
+.small-text { font-size: 0.9rem; font-weight: 400; }
+.strike { text-decoration: line-through; }
+.muted { color: var(--c-muted); }
+.strong { font-weight: 700; }
+.center { text-align: center; }
+.empty { color: var(--c-muted); text-align: center; padding: 24px 8px; }
+.error-text { color: var(--c-danger); }
+.notice-text { background: var(--c-warn-bg); border-radius: 6px; padding: 8px; }
+.notice { background: var(--c-warn-bg); }
+.warn-link { color: var(--c-danger); }
+.diff { color: var(--c-muted); font-size: 0.85rem; }
+.badges { display: flex; gap: 4px; justify-content: flex-end; flex-wrap: wrap; }
+
+.badge {
+  display: inline-block; font-size: 0.72rem; font-weight: 700; line-height: 1.6;
+  padding: 0 6px; border-radius: 4px; background: #eee; color: var(--c-text); margin-left: 4px;
+}
+.badge.sale { background: var(--c-sale); color: #fff; }
+.badge.best { background: var(--c-primary); color: #fff; }
+.badge.stale { background: var(--c-warn); color: #000; }
+.badge.warn { background: var(--c-warn); color: #000; }
+
+/* --- ボタン --- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  min-height: var(--tap); padding: 0 16px; border-radius: var(--radius);
+  font: inherit; font-weight: 600; text-decoration: none; cursor: pointer;
+  border: 1px solid var(--c-primary); background: #fff; color: var(--c-primary-dark);
+}
+.btn.primary { background: var(--c-primary); color: #fff; }
+.btn.secondary { background: #fff; }
+.btn.danger { background: var(--c-danger); border-color: var(--c-danger); color: #fff; }
+.btn.danger-outline { border-color: var(--c-danger); color: var(--c-danger); }
+.btn.link { border: none; background: none; text-decoration: underline; }
+.btn.small { min-height: 36px; padding: 0 10px; font-size: 0.85rem; }
+.btn.block { display: flex; width: 100%; margin: 8px 0; }
+.btn:disabled { opacity: 0.55; cursor: default; }
+.btn.busy { cursor: progress; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; margin-top: 6px; }
+.stack { margin: 16px 0; }
+
+/* --- フォーム --- */
+.form { padding-bottom: 16px; }
+.field { margin: 12px 0; }
+.field > label { display: block; font-weight: 600; margin-bottom: 4px; }
+.field-hint { color: var(--c-muted); font-size: 0.85rem; }
+.field-error { color: var(--c-danger); font-size: 0.9rem; min-height: 0; }
+.input {
+  width: 100%; min-height: var(--tap); padding: 8px 10px; font: inherit; font-size: 16px;
+  border: 1px solid var(--c-border); border-radius: 8px; background: #fff; color: inherit;
+}
+.input.invalid { border-color: var(--c-danger); }
+.input.qty { max-width: 10em; }
+.price-input { font-size: 1.3rem; font-weight: 700; }
+textarea.input { min-height: 4em; }
+.inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.inline .input { flex: 1; min-width: 6em; }
+.check { display: flex; align-items: center; gap: 6px; min-height: var(--tap); }
+.check input { width: 22px; height: 22px; }
+.radio-row { display: flex; gap: 16px; }
+.pick-list { border: 1px solid var(--c-border); border-radius: 8px; overflow: hidden; margin-top: 4px; }
+.pick {
+  display: block; width: 100%; min-height: var(--tap); text-align: left; padding: 8px 12px;
+  background: #fff; border: none; border-bottom: 1px solid var(--c-border); font: inherit; cursor: pointer;
+}
+.pick.new { color: var(--c-primary-dark); font-weight: 600; }
+.selected { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.new-product { background: #fafafa; }
+.info-box p, .info-box div { margin: 6px 0; }
+.pack-helper summary { min-height: var(--tap); display: flex; align-items: center; cursor: pointer; color: var(--c-primary-dark); }
+
+/* --- 一覧・比較 --- */
+.toolbar { display: flex; gap: 8px; margin: 8px 0; }
+.toolbar .input[type="search"] { flex: 2; }
+.toolbar select { flex: 1; }
+.chips { display: flex; gap: 6px; overflow-x: auto; padding: 4px 0; }
+.chip {
+  flex-shrink: 0; min-height: 36px; padding: 0 12px; border-radius: 18px;
+  border: 1px solid var(--c-border); background: #fff; font: inherit; font-size: 0.9rem; cursor: pointer;
+}
+.chip.active { background: var(--c-primary); color: #fff; border-color: var(--c-primary); }
+.compare-link { margin: 6px 0; }
+.product-list .row { border-radius: 0; }
+.store-card.cheapest { border-color: var(--c-primary); border-width: 2px; }
+.store-card-head { display: flex; align-items: center; gap: 6px; }
+.store-name { font-weight: 700; }
+.price-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-top: 6px; margin-top: 6px; border-top: 1px dashed var(--c-border); font-size: 0.9rem; }
+.price-line .actions { margin-left: auto; margin-top: 0; }
+.seg { display: flex; gap: 4px; overflow-x: auto; margin: 8px 0; }
+.seg-btn {
+  flex-shrink: 0; min-height: 40px; padding: 0 12px; border: 1px solid var(--c-primary);
+  background: #fff; color: var(--c-primary-dark); border-radius: 8px; font: inherit; font-size: 0.9rem; cursor: pointer;
+}
+.seg-btn.active { background: var(--c-primary); color: #fff; }
+.rank { width: 2em; text-align: center; font-weight: 700; color: var(--c-muted); }
+.filters { display: flex; flex-direction: column; gap: 6px; }
+.not-comparable { margin: 16px 0; }
+.not-comparable summary { min-height: var(--tap); display: flex; align-items: center; cursor: pointer; }
+
+/* --- ページヘッダ --- */
+.page-header { display: flex; align-items: center; gap: 8px; }
+.page-header .back {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: var(--tap); height: var(--tap); font-size: 1.8rem; text-decoration: none; color: var(--c-primary-dark);
+}
+
+/* --- ログイン --- */
+.login { padding-top: 24px; }
+.app-title { font-size: 1.6rem; color: var(--c-primary-dark); }
+.sent { background: var(--c-primary-light); }
+
+/* --- ダイアログ・トースト・ローディング --- */
+.dialog { border: none; border-radius: var(--radius); padding: 0; width: min(92vw, 420px); }
+.dialog::backdrop { background: rgb(0 0 0 / 40%); }
+.dialog-body { padding: 16px; }
+.dialog-title { font-size: 1.1rem; margin: 0 0 8px; }
+.dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
+.toast {
+  position: fixed; left: 50%; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 12px);
+  transform: translateX(-50%) translateY(20px); opacity: 0; pointer-events: none;
+  max-width: min(92vw, 600px); padding: 10px 16px; border-radius: 8px;
+  background: #323232; color: #fff; transition: opacity 0.2s, transform 0.2s; z-index: 30;
+}
+.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.toast.error { background: var(--c-danger); }
+.loading { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 32px; color: var(--c-muted); }
+.spinner {
+  width: 20px; height: 20px; border-radius: 50%;
+  border: 3px solid var(--c-border); border-top-color: var(--c-primary);
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
