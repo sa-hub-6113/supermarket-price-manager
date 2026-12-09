@@ -321,6 +321,8 @@ test('sample scanner: images 不可・not_granted は機能を隠す、rate_limi
   assert.equal((await noImg.status()).code, 'SAMPLE_NO_IMAGES');
   const useDenied = createSampleScanner({ getClaude: () => ({ use: async () => { throw Object.assign(new Error('x'), { code: 'not_granted' }); } }) });
   assert.equal((await useDenied.status()).code, 'SAMPLE_NOT_GRANTED');
+  const limitsFail = createSampleScanner({ getClaude: () => ({ use: async () => ({ limits: async () => { throw new Error('x'); } }) }) });
+  assert.equal((await limitsFail.status()).code, 'SAMPLE_UNAVAILABLE');
   const nullSample = createSampleScanner({ getClaude: () => ({ use: async () => null }) });
   assert.equal((await nullSample.status()).code, 'SAMPLE_UNAVAILABLE');
 

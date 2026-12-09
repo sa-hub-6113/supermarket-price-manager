@@ -111,6 +111,26 @@ test('createStore: 接頭辞付きで JSON 保存。backend が例外を投げ�
   t.remove('a');
   assert.equal(t.get('a'), null);
 
+  // getItem は成功し setItem だけ例外（容量超過）: 新しい値を返し、古い値を返さない（M-5）
+  const quota = memStorage();
+  quota.setItem('p:a', '"old"');
+  const realSet = quota.setItem;
+  quota.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+  const q = createStore('session', { prefix: 'p:', backend: quota });
+  assert.equal(q.persistent, true);
+  assert.equal(q.set('a', 'new'), false);
+  assert.equal(q.get('a'), 'new');
+  assert.equal(q.set('b', 1), false);
+  assert.equal(q.get('b'), 1);
+  assert.equal(q.persistent, false);
+  q.remove('a');
+  assert.equal(quota.m.has('p:a'), false);
+  assert.equal(q.get('a'), null);
+  // 書き込みが回復したら backend に保存し、メモリの古い値は使わない
+  quota.setItem = realSet;
+  assert.equal(q.set('b', 2), true);
+  assert.equal(q.get('b'), 2);
+
   const none = createStore('session', { backend: null });
   assert.equal(none.persistent, false);
   none.set('k', 'v');

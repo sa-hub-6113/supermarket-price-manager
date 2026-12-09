@@ -4,6 +4,7 @@
 // P3 の sale_notify はこのファイルに処理を追加する（FEATURES で切替）。
 import { adminRest } from './supabase.mjs';
 import { normalizeSupabaseUrl, parseFeatures } from './env.mjs';
+import { parseContentRangeTotal } from '../../public/js/lib/rest-errors.js';
 
 /** このフェーズで実装済みの処理（順に実行する） */
 export const IMPLEMENTED_FEATURES = ['heartbeat', 'scan_cleanup'];
@@ -63,11 +64,11 @@ export function createDailyJobHandler(deps) {
         const before = new Date(started.getTime() - SCAN_LOG_RETENTION_DAYS * 24 * 3600 * 1000).toISOString();
         const r = await rest('scan_logs', {
           method: 'DELETE',
-          params: { created_at: `lt.${before}`, select: 'id' },
-          prefer: 'return=representation',
+          params: { created_at: `lt.${before}` },
+          prefer: 'return=minimal, count=exact',
         });
         if (!r.ok) errors.push(`scan_cleanup:HTTP_${r.status}`);
-        else scanLogsDeleted = Array.isArray(r.data) ? r.data.length : 0;
+        else scanLogsDeleted = parseContentRangeTotal(r.headers.get('content-range')) ?? 0;
       } catch (e) {
         errors.push(`scan_cleanup:${errCode(e)}`);
       }

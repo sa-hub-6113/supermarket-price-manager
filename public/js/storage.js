@@ -19,12 +19,15 @@ export function createStore(kind = 'local', { prefix = '', backend } = {}) {
     }
   }
   const k = (key) => `${prefix}${key}`;
+  let writeFailed = false;
   return {
-    /** 永続化できているか（false ならメモリのみ） */
+    /** 永続化できているか（false ならメモリのみ。書き込みに一度でも失敗したら false） */
     get persistent() {
-      return Boolean(store);
+      return Boolean(store) && !writeFailed;
     },
     getRaw(key) {
+      // setItem だけが失敗した場合（容量超過など）はメモリの値が最新（レビュー P2 M-5）
+      if (memory.has(k(key))) return memory.get(k(key));
       if (store) {
         try {
           return store.getItem(k(key));
@@ -32,7 +35,7 @@ export function createStore(kind = 'local', { prefix = '', backend } = {}) {
           /* メモリへ */
         }
       }
-      return memory.has(k(key)) ? memory.get(k(key)) : null;
+      return null;
     },
     setRaw(key, value) {
       if (store) {
@@ -42,6 +45,7 @@ export function createStore(kind = 'local', { prefix = '', backend } = {}) {
           return true;
         } catch {
           /* 容量超過などはメモリへ */
+          writeFailed = true;
         }
       }
       memory.set(k(key), value);

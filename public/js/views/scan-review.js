@@ -8,7 +8,7 @@ import { formatPrice, formatYen } from '../lib/format.js';
 import { parseIntInput } from '../lib/validate.js';
 import {
   toReviewItems, matchReviewItem, applyAutoLink, setPer100, itemFlags, findSaleConflict,
-  buildSavePlan, summarizeSave, candidateLabel, packMemo, FLAG_LABELS,
+  buildSavePlan, executeSavePlan, summarizeSave, candidateLabel, packMemo, FLAG_LABELS,
 } from '../lib/scan-review.js';
 import { REVIEW_KEY } from './scan.js';
 
@@ -272,16 +272,29 @@ export function render(container, params, ctx) {
       if (first) cards.get(first.key)?.scrollIntoView?.({ block: 'center' });
       return;
     }
-    try {
-      for (const u of plan.updates) await ctx.repo.updatePrice(u.id, u.value);
-      const r = plan.payload ? await ctx.repo.savePrices(plan.payload) : null;
-      await state.reload(['products', 'aliases', 'prices']);
-      ctx.session.remove(REVIEW_KEY);
-      toast(summarizeSave(r, plan.updates.length));
-      ctx.navigate('#/products');
-    } catch (e) {
-      showError(e);
+    const done = await executeSavePlan(plan, ctx.repo);
+    if (!done.result && !done.updated && done.failed.length === 0 && done.error) {
+      showError(done.error); // save_prices が失敗（何も変更されていない）
+      return;
     }
+    try {
+      await state.reload(['products', 'aliases', 'prices']);
+    } catch {
+      /* 一覧の再読込に失敗しても登録は済んでいる */
+    }
+    if (!done.ok) {
+      // 一部の「既存セールの更新」だけが失敗: 済んだ品目は外し、失敗した品目を残す
+      const failedKeys = new Set(done.failed.map((f) => f.key));
+      items = items.map((it) => (it.include && !failedKeys.has(it.key) ? { ...it, include: false } : it));
+      for (const f of done.failed) errorsByKey.set(f.key, { save: `更新できませんでした: ${f.error?.userMessage || 'エラーが発生しました'}` });
+      persist();
+      for (const it of items) refreshCard(it.key);
+      toast(`${summarizeSave(done.result, done.updated)}。${done.failed.length}件の更新に失敗しました（残りの品目を確認してください）`, 'error');
+      return;
+    }
+    ctx.session.remove(REVIEW_KEY);
+    toast(summarizeSave(done.result, done.updated));
+    ctx.navigate('#/products');
   }));
 
   for (const it of items) {

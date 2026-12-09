@@ -91,7 +91,7 @@ FEATURES: ['scan'],      // P1 は []、P2 は ['scan']
 
 P2 をデプロイする前に、次の順に設定する（**SQL を先に実行**。順番が逆だと読み取りが「一時的に処理できません」になる）。
 
-1. **Supabase**: SQL Editor で `supabase/migrations/0002_scan.sql` を 1 回だけ実行する（読み取り回数の記録テーブル `scan_logs`）。任意で `supabase/checks/scan_logs_check.sql` の `<…>` を置き換えて実行し、RLS を確認する。
+1. **Supabase**: SQL Editor で `supabase/migrations/0002_scan.sql` を 1 回だけ実行する（読み取り回数の記録テーブル `scan_logs` と、上限の確認・予約を行う関数 `scan_reserve` / `scan_finish`）。任意で `supabase/checks/scan_logs_check.sql` の `<…>` を置き換えて実行し、RLS を確認する。
 2. **Gemini API キー**: https://aistudio.google.com/ に Google アカウントでログイン → 「Get API key」→「API キーを作成」。表示されたキーを控える（**`config.js` やリポジトリには絶対に書かない**）。無料枠（Free tier）のままでよい。無料枠では送った画像が Google のサービス改善に使われることがあるため、値札・POP 以外（人の顔・個人情報）を写さない。
 3. **モデル ID の確認**: 既定のモデルは **Gemini 3.5 Flash Lite**（2026-12-09 時点で無料枠 RPM 15・RPD 500）で、アプリの既定値は `gemini-3.5-flash-lite`。API 上の正式なモデル ID は開発環境から確認できなかったため、次の手順で確認する。
    1. AI Studio の画面右上のモデル選択で「Gemini 3.5 Flash Lite」を選ぶ。
@@ -125,7 +125,8 @@ Netlify のクレジット: 読み取り 1 回あたり Function が十数秒動
 - ログイン不要。家族「デモ家族」の管理者としてログインしている扱いで、初回にサンプルデータ（店舗 3・商品 10・セール・量り売りの精肉）が入ります。
 - データはこのブラウザ（localStorage）だけに保存されます。設定 > 「デモデータをリセット」で最初の状態に戻せます。
 - 画像読み取りは、Claude の artifact で開いたときだけ Claude の読み取り機能を使います（本番の Gemini と同じ指示・同じ検証）。使えないときは「サンプルの読み取り結果で試す」で確認画面を試せます。
-- 本番サイトでは `/demo.html` はトップへ転送されます（`netlify.toml`）。
+- **artifact として公開するときは、公開後にページの capability として `{"sample":{"images":true}}` を宣言してください。** 宣言がないと Claude の読み取り機能（`claude.use("sample")`）が使えず、「サンプルの読み取り結果で試す」だけになります（`demo-files.mjs` の出力にも表示されます）。
+- 本番サイトでは `/demo.html` はトップへ転送され、`/js/demo/*` は 404 になります（`netlify.toml`）。
 
 ```sh
 node scripts/demo-files.mjs                    # 公開に必要なファイル（public/ からの相対パス）

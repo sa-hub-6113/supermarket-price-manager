@@ -55,12 +55,12 @@ export function createSampleScanner(deps = {}) {
       return { available: false, code: code === 'SAMPLE_FAILED' ? 'SAMPLE_UNAVAILABLE' : code };
     }
     if (!sample) return { available: false, code: 'SAMPLE_UNAVAILABLE' };
-    let limits = null;
+    let limits;
     try {
       limits = await sample.limits();
     } catch (e) {
-      if (e?.code === 'not_granted') return { available: false, code: 'SAMPLE_NOT_GRANTED' };
-      limits = null;
+      // 理由のわからない失敗は「画像不可」ではなく「使えない」とする（レビュー P2 L-6）
+      return { available: false, code: e?.code === 'not_granted' ? 'SAMPLE_NOT_GRANTED' : 'SAMPLE_UNAVAILABLE' };
     }
     if (!limits?.images) return { available: false, code: 'SAMPLE_NO_IMAGES' };
     return { available: true, sample };

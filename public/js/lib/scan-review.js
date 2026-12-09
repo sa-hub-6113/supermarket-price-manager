@@ -236,6 +236,36 @@ export function buildSavePlan(items, { storeId, mode = 'tag', products = [], pri
   return { ok: Object.keys(errors).length === 0, errors, payload, updates, selected: selected.length };
 }
 
+/**
+ * 登録計画を実行する（レビュー P2 L-4）。新規・追加分（save_prices。1 トランザクション）を先に行い、
+ * 成功したら既存セールの更新（PATCH）を行う。save_prices が失敗したら何も変更されない。
+ * PATCH の一部が失敗した場合は、どこまで終わったかを返す（呼び出し側で表示する）。
+ * @param {{payload:object|null, updates:{id:string, value:object, key:string}[]}} plan
+ * @param {{savePrices:(p:object)=>Promise<object>, updatePrice:(id:string, v:object)=>Promise<void>}} repo
+ * @returns {Promise<{ok:boolean, result:object|null, updated:number, failed:{key:string, error:any}[], error?:any}>}
+ */
+export async function executeSavePlan(plan, repo) {
+  let result = null;
+  if (plan.payload) {
+    try {
+      result = await repo.savePrices(plan.payload);
+    } catch (error) {
+      return { ok: false, result: null, updated: 0, failed: [], error };
+    }
+  }
+  let updated = 0;
+  const failed = [];
+  for (const u of plan.updates || []) {
+    try {
+      await repo.updatePrice(u.id, u.value);
+      updated++;
+    } catch (error) {
+      failed.push({ key: u.key, error });
+    }
+  }
+  return { ok: failed.length === 0, result, updated, failed, error: failed[0]?.error };
+}
+
 /** 登録結果の文言（「登録 n件 / 新規商品 k件 / 重複スキップ m件」） */
 export function summarizeSave(result, updatedCount = 0) {
   const saved = (Number(result?.saved) || 0) + updatedCount;

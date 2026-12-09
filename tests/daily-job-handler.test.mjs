@@ -6,10 +6,10 @@ import { createMockFetch, createLog } from './helpers/mock-fetch.mjs';
 const NOW = new Date('2026-12-07T22:00:00.000Z'); // 07:00 JST
 const baseEnv = { SUPABASE_URL: 'https://p.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_x', FEATURES: 'heartbeat' };
 
-function okFetch(status = 204, deleted = []) {
+function okFetch(status = 204, deleted = 0) {
   return createMockFetch([
     { method: 'PATCH', url: /\/rest\/v1\/system_heartbeat/, respond: () => ({ status }) },
-    { method: 'DELETE', url: /\/rest\/v1\/scan_logs/, respond: () => ({ status: 200, body: deleted }) },
+    { method: 'DELETE', url: /\/rest\/v1\/scan_logs/, respond: () => ({ status: 204, headers: { 'Content-Range': `*/${deleted}` } }) },
   ]);
 }
 
@@ -98,13 +98,14 @@ test('FEATURES による処理の切替（heartbeat を外すと heartbeat し�
 });
 
 test('[P2] scan_cleanup: 30 日より前の scan_logs を Z 形式の日時で削除し、件数を記録', async () => {
-  const f = okFetch(204, [{ id: 'a' }, { id: 'b' }]);
+  const f = okFetch(204, 2);
   const { body } = await run({ ...baseEnv, FEATURES: 'heartbeat,scan_cleanup' }, f);
   assert.deepEqual(f.calls.map((c) => c.method), ['PATCH', 'DELETE', 'PATCH']); // heartbeat → 掃除 → last_result
   const del = new URL(f.calls[1].url);
   assert.equal(del.pathname, '/rest/v1/scan_logs');
   assert.match(del.searchParams.get('created_at'), /^lt\.2026-11-07T22:00:00\.\d{3}Z$/);
   assert.ok(f.calls[1].url.includes('created_at=lt.2026-11-07T22%3A00%3A00.'));
+  assert.equal(f.calls[1].headers.prefer, 'return=minimal, count=exact'); // 件数だけ受け取る（L-8）
   assert.equal(body.ok, true);
   assert.equal(body.scanLogsDeleted, 2);
   assert.equal(f.calls[2].json.last_result.scanLogsDeleted, 2);

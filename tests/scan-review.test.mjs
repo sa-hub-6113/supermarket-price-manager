@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   toReviewItems, matchReviewItem, setPer100, itemNote, findSaleConflict, reviewItemToSaveItem, buildSavePlan,
-  summarizeSave, itemFlags, packMemo, candidateLabel,
+  summarizeSave, itemFlags, packMemo, candidateLabel, executeSavePlan,
 } from '../public/js/lib/scan-review.js';
 import { parseScanResult } from '../public/js/lib/scan-parse.js';
 import { nameKey, displayName } from '../public/js/lib/normalize.js';
@@ -187,4 +187,37 @@ test('summarizeSave', () => {
 test('itemNote は 200 文字で切り詰め', () => {
   assert.equal(itemNote({ conditions: 'あ'.repeat(250) }).length, 200);
   assert.equal(itemNote({ conditions: null }), null);
+});
+
+test('executeSavePlan: save_prices を先に行い、成功後に既存セールを更新（L-4）', async () => {
+  const order = [];
+  const repo = {
+    savePrices: async () => { order.push('save'); return { saved: 1, products_created: 0, skipped_duplicates: 0 }; },
+    updatePrice: async (id) => { order.push(`patch:${id}`); },
+  };
+  const plan = { payload: { items: [{}] }, updates: [{ id: 'a', value: {}, key: 'i0' }, { id: 'b', value: {}, key: 'i1' }] };
+  const r = await executeSavePlan(plan, repo);
+  assert.deepEqual(order, ['save', 'patch:a', 'patch:b']);
+  assert.deepEqual([r.ok, r.updated, r.failed.length], [true, 2, 0]);
+  assert.equal(summarizeSave(r.result, r.updated), '登録 3件 / 新規商品 0件 / 重複スキップ 0件');
+
+  // save_prices が失敗したら PATCH しない（何も変更されない）
+  const order2 = [];
+  const r2 = await executeSavePlan(plan, {
+    savePrices: async () => { throw Object.assign(new Error('x'), { userMessage: '入力内容を確認してください' }); },
+    updatePrice: async (id) => { order2.push(id); },
+  });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.result, null);
+  assert.deepEqual(order2, []);
+
+  // PATCH の一部だけ失敗 → どれが失敗したかを返す
+  const r3 = await executeSavePlan(plan, {
+    savePrices: async () => ({ saved: 1 }),
+    updatePrice: async (id) => { if (id === 'b') throw new Error('net'); },
+  });
+  assert.deepEqual([r3.ok, r3.updated, r3.failed.map((f) => f.key)], [false, 1, ['i1']]);
+  // payload なし（更新だけ）
+  const r4 = await executeSavePlan({ payload: null, updates: [{ id: 'a', value: {}, key: 'i0' }] }, { updatePrice: async () => {} });
+  assert.deepEqual([r4.ok, r4.result, r4.updated], [true, null, 1]);
 });

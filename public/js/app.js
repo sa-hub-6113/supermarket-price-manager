@@ -67,8 +67,9 @@ export function startApp({ config, auth, repo, scanner = null, onMember = null, 
     { pattern: '/family', auth: 'member', view: () => import('./views/family.js') },
     { pattern: '/compare', auth: 'member', view: () => import('./views/unit-compare.js') },
     ...(features.has('scan') && scanner ? [
-      { pattern: '/scan', auth: 'member', view: () => import('./views/scan.js') },
-      { pattern: '/scan/review', auth: 'member', view: () => import('./views/scan-review.js') },
+      // 入力中の状態（選んだ写真・読み取り中・確認中の編集）を持つ画面は、画面復帰時の再読込で描き直さない（レビュー P2 M-4）
+      { pattern: '/scan', auth: 'member', keepOnRefresh: true, view: () => import('./views/scan.js') },
+      { pattern: '/scan/review', auth: 'member', keepOnRefresh: true, view: () => import('./views/scan-review.js') },
     ] : []),
     { pattern: '/', auth: 'member', view: async () => ({ render: () => location.replace('#/products') }) },
   ];
@@ -126,13 +127,13 @@ export function startApp({ config, auth, repo, scanner = null, onMember = null, 
     if (!location.hash.startsWith('#/login')) location.replace('#/login');
   });
 
-  // 画面復帰時、5 分以上経っていれば再読込
+  // 画面復帰時、5 分以上経っていれば再読込（keepOnRefresh の画面はデータだけ読み直し、描き直さない）
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible' || !ctx.membership || !state.loadedAt) return;
     if (Date.now() - state.loadedAt < RELOAD_AFTER_MS) return;
     try {
       await state.reload();
-      router.refresh();
+      if (!router.current()?.keepOnRefresh) router.refresh();
     } catch {
       /* 次回に再試行 */
     }

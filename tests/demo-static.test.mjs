@@ -62,4 +62,5 @@ test('デモの sample 呼び出しは仕様どおり（window.claude ? await us
 test('netlify.toml: 本番では /demo.html をトップへ転送する', () => {
   const t = readFileSync(join(root, 'netlify.toml'), 'utf8');
   assert.match(t, /from = "\/demo\.html"\s+to = "\/"\s+status = 302\s+force = true/);
+  assert.match(t, /from = "\/js\/demo\/\*"\s+to = "\/404"\s+status = 404\s+force = true/);
 });

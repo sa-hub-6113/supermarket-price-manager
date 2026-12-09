@@ -1,25 +1,36 @@
 // POST /api/scan の本体（設計書 4.4）
 import { postOnly, readJson, json, errorResponse, HttpError } from './http.mjs';
-import { requireMember, userRest } from './supabase.mjs';
+import { requireMember, userRest, bearerToken } from './supabase.mjs';
 import { normalizeSupabaseUrl, optionalEnv } from './env.mjs';
 import { callGemini, normalizeModel, DEFAULT_TIMEOUT_MS } from './gemini.mjs';
 import { validateScanRequest } from '../../public/js/lib/validate.js';
 import { parseScanResult } from '../../public/js/lib/scan-parse.js';
 import { quotaWindow, parseDailyLimit } from '../../public/js/lib/quota.js';
-import { parseContentRangeTotal } from '../../public/js/lib/rest-errors.js';
 import { todayJst } from '../../public/js/lib/date.js';
 import { SCAN_MESSAGES } from '../../public/js/lib/scan-errors.js';
 
 /** 本文の上限（画像 3,500,000 文字＋JSON の余白） */
 export const MAX_BODY_BYTES = 3_600_000;
+/**
+ * 時間予算（レビュー P2 L-1）: Netlify の同期 Function は 60 秒で強制終了されるため、
+ * Gemini の待ち時間はリクエスト開始から 50 秒までに収め、結果の記録（最大 5 秒）の時間を残す。
+ */
+export const REQUEST_BUDGET_MS = 50_000;
+/** Gemini に渡す最低限の時間（これ未満なら呼ばずに GEMINI_TIMEOUT） */
+export const MIN_GEMINI_MS = 3_000;
 
 function usageOf(count, limit, resetsAt) {
   return { count, limit, remaining: Math.max(0, limit - count), resetsAt: resetsAt.toISOString() };
 }
 
-function timeoutMs(env) {
+function configuredTimeout(env) {
   const n = Number(optionalEnv(env, 'GEMINI_TIMEOUT_MS', ''));
   return Number.isInteger(n) && n >= 5000 && n <= 58000 ? n : DEFAULT_TIMEOUT_MS;
+}
+
+/** Gemini に使える時間: min(GEMINI_TIMEOUT_MS, リクエスト開始から REQUEST_BUDGET_MS までの残り) */
+export function geminiBudgetMs(startedMs, nowMs, configuredMs) {
+  return Math.max(0, Math.min(configuredMs, startedMs + REQUEST_BUDGET_MS - nowMs));
 }
 
 /**
@@ -29,6 +40,8 @@ export function createScanHandler(deps) {
   const log = deps.log ?? console;
   return postOnly(async (req) => {
     const started = deps.now().getTime();
+    // 未認証のリクエストには本文（最大 3.6MB）を読ませない（レビュー P2 L-3。トークンの検証は入力検証の後）
+    if (!bearerToken(req)) throw new HttpError(401, 'UNAUTHENTICATED');
     let body;
     try {
       body = await readJson(req, MAX_BODY_BYTES);
@@ -55,37 +68,40 @@ export function createScanHandler(deps) {
       fetch: deps.fetch,
     });
 
-    // 日次上限（家族合計。集計期間は太平洋時間の 1 日）
-    let n;
+    // 日次上限の確認と予約を 1 回の RPC で（家族ごとに直列化。レビュー P2 M-1・M-2）
+    let reserved;
     try {
-      const r = await rest('scan_logs', {
-        params: { select: 'id', created_at: `gte.${win.start.toISOString()}`, limit: 1 },
-        prefer: 'count=exact',
+      const r = await rest('rpc/scan_reserve', {
+        method: 'POST',
+        body: { p_mode: mode, p_limit: limit, p_since: win.start.toISOString(), p_until: win.resetsAt.toISOString() },
       });
       if (r.status === 401) throw new HttpError(401, 'UNAUTHENTICATED');
-      n = r.ok ? parseContentRangeTotal(r.headers.get('content-range')) : null;
+      reserved = r.ok && r.data && typeof r.data === 'object' && Number.isInteger(r.data.count) ? r.data : null;
     } catch (e) {
       if (e instanceof HttpError) throw e;
-      n = null;
+      reserved = null;
     }
-    if (n === null) throw new HttpError(502, 'UPSTREAM_ERROR', SCAN_MESSAGES.UPSTREAM_ERROR);
-    if (n >= limit) {
-      return errorResponse(429, 'DAILY_LIMIT', SCAN_MESSAGES.DAILY_LIMIT, { usage: usageOf(n, limit, win.resetsAt) });
+    if (!reserved) throw new HttpError(502, 'UPSTREAM_ERROR', SCAN_MESSAGES.UPSTREAM_ERROR);
+    if (!reserved.ok) {
+      return errorResponse(429, 'DAILY_LIMIT', SCAN_MESSAGES.DAILY_LIMIT, { usage: usageOf(reserved.count, limit, win.resetsAt) });
     }
 
-    // Gemini
+    // Gemini（リクエスト開始からの時間予算内）
     const today = todayJst(now);
-    const g = await callGemini({
-      apiKey,
-      model,
-      thinking: optionalEnv(deps.env, 'GEMINI_THINKING', 'low'),
-      timeoutMs: timeoutMs(deps.env),
-      mode, mimeType, data, today,
-      fetch: deps.fetch,
-      now: () => deps.now().getTime(),
-      sleep: deps.sleep,
-      log,
-    });
+    const budget = geminiBudgetMs(started, deps.now().getTime(), configuredTimeout(deps.env));
+    const g = budget < MIN_GEMINI_MS
+      ? { ok: false, status: 504, code: 'GEMINI_TIMEOUT', attempts: 0 }
+      : await callGemini({
+        apiKey,
+        model,
+        thinking: optionalEnv(deps.env, 'GEMINI_THINKING', 'low'),
+        timeoutMs: budget,
+        mode, mimeType, data, today,
+        fetch: deps.fetch,
+        now: () => deps.now().getTime(),
+        sleep: deps.sleep,
+        log,
+      });
     let outcome;
     if (g.ok) {
       const p = parseScanResult(g.text, { mode, today });
@@ -94,19 +110,18 @@ export function createScanHandler(deps) {
       outcome = g;
     }
 
-    // Gemini を呼んだ場合のみ、成否を問わず記録する（レビュー L-10）。記録に失敗しても応答は返す
+    // 予約した行に結果を記録する（記録に失敗しても応答は返す。予約行は ok=null のまま 1 回として数えられる）
     try {
-      const r = await rest('scan_logs', {
+      const r = await rest('rpc/scan_finish', {
         method: 'POST',
-        body: { mode, ok: outcome.ok, error_code: outcome.ok ? null : outcome.code },
-        prefer: 'return=minimal',
+        body: { p_id: reserved.id, p_ok: outcome.ok, p_error_code: outcome.ok ? null : outcome.code },
       });
-      if (!r.ok) log.error?.(`scan: scan_logs HTTP_${r.status}`);
+      if (!r.ok) log.error?.(`scan: scan_finish HTTP_${r.status}`);
     } catch {
-      log.error?.('scan: scan_logs NETWORK');
+      log.error?.('scan: scan_finish NETWORK');
     }
 
-    const usage = usageOf(n + 1, limit, win.resetsAt);
+    const usage = usageOf(reserved.count, limit, win.resetsAt);
     const ms = deps.now().getTime() - started;
     if (!outcome.ok) {
       log.log?.(`scan: ${outcome.code} ${ms}ms attempts=${g.attempts ?? 0}`);

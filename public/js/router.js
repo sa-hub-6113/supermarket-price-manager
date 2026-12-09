@@ -34,6 +34,7 @@ export function matchRoute(pattern, path) {
 export function createRouter({ routes, container, guard, onRoute, ctx, notFound = '#/products' }) {
   let cleanup = null;
   let seq = 0;
+  let current = null;
 
   async function handle() {
     const my = ++seq;
@@ -68,6 +69,7 @@ export function createRouter({ routes, container, guard, onRoute, ctx, notFound 
     }
     cleanup = null;
     while (container.firstChild) container.removeChild(container.firstChild);
+    current = route;
     onRoute?.(loc, route);
     window.scrollTo(0, 0);
     cleanup = mod.render(container, { ...loc.query, ...params }, ctx) || null;
@@ -79,5 +81,7 @@ export function createRouter({ routes, container, guard, onRoute, ctx, notFound 
       return handle();
     },
     refresh: handle,
+    /** 表示中のルート定義 */
+    current: () => current,
   };
 }

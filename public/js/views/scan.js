@@ -23,6 +23,10 @@ export function render(container, params, ctx) {
   let previewUrl = null;
   let alive = true;
   let available = true;
+  let statusKnown = !scanner?.status; // 利用可否の確認が終わるまで [読み取る] は「確認中…」
+  // 縮小済みの画像。読み取りが成功するか画面を離れるまで持ち、「もう一度」で再送する（レビュー P2 M-3）
+  let prepared = null;
+  let preparedFrom = null;
 
   // ---------- 部品 ----------
   const segBox = h('div', { class: 'seg', role: 'group', 'aria-label': '読み取り対象' });
@@ -94,7 +98,8 @@ export function render(container, params, ctx) {
   }
 
   function updateButton() {
-    scanBtn.disabled = !available || !file || exhausted();
+    replace(scanBtn, statusKnown ? '読み取る' : '確認中…');
+    scanBtn.disabled = !statusKnown || !available || !file || exhausted();
     if (exhausted()) showExhausted();
   }
 
@@ -108,7 +113,19 @@ export function render(container, params, ctx) {
     const when = u ? formatResetTimeJst(u.resetsAt) : '';
     replace(status, h('div', { class: 'card error-box' },
       h('p', null, `${SCAN_MESSAGES.DAILY_LIMIT}${when ? `（${when} 頃から再び使えます）` : ''}`),
-      h('div', { class: 'actions' }, manualButton())));
+      h('p', { class: 'muted' }, '回数は目安です。管理者が上限を変えた場合などは「それでも試す」で確認できます。'),
+      h('div', { class: 'actions' },
+        // 端末に保存した「残り 0 回」を消して 1 回送る（サーバーの usage で上書きされる。レビュー P2 L-7）
+        h('button', {
+          type: 'button', class: 'btn secondary',
+          onClick: () => {
+            ctx.storage.remove(USAGE_KEY);
+            renderUsage();
+            replace(status);
+            updateButton();
+          },
+        }, 'それでも試す'),
+        manualButton())));
   }
 
   function showError(e) {
@@ -120,7 +137,7 @@ export function render(container, params, ctx) {
     replace(status, h('div', { class: 'card error-box', role: 'alert' },
       h('p', null, err.userMessage),
       h('div', { class: 'actions' },
-        err.retryable ? h('button', { type: 'button', class: 'btn primary', onClick: () => scanBtn.click() }, 'もう一度') : null,
+        err.retryable ? h('button', { type: 'button', class: 'btn primary', onClick: runScan }, 'もう一度') : null,
         manualButton())));
   }
 
@@ -128,6 +145,10 @@ export function render(container, params, ctx) {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = null;
     file = f || null;
+    if (file !== preparedFrom) {
+      prepared = null;
+      preparedFrom = null;
+    }
     if (!file) {
       replace(preview);
       updateButton();
@@ -162,19 +183,30 @@ export function render(container, params, ctx) {
     if (!file || exhausted()) return;
     ctx.storage.set(LAST_STORE_KEY, storeSel.value);
     replace(status, spinner('読み取り中…（最大 60 秒ほどかかります）'));
+    const storeId = storeSel.value;
+    const scanMode = mode;
     try {
-      const image = await prepareImage(file, mode);
-      // 送信したらプレビューの参照も破棄する（画像はどこにも保存しない）
-      setPreview(null);
-      const r = await scanner.scan({ mode, image, today: ctx.today() });
-      if (!alive) return;
+      if (!prepared || preparedFrom !== file) {
+        prepared = await prepareImage(file, scanMode);
+        preparedFrom = file;
+      }
+      const r = await scanner.scan({ mode: scanMode, image: prepared, today: ctx.today() });
+      // 画面を離れていても結果は捨てない（回数は消費済み。レビュー P2 M-4）
       storeUsage(r.usage);
-      renderUsage();
-      if (!r.result?.items?.length) {
-        showError(new ScanError('IMAGE_UNREADABLE', { message: '商品を読み取れませんでした。撮り直すか、手入力してください' }));
+      if (r.result?.items?.length) {
+        saveReview(ctx, { mode: scanMode, storeId, result: r.result, source: 'scan' });
+        // 成功したら画像の参照を破棄する（画像はどこにも保存しない）
+        prepared = null;
+        preparedFrom = null;
+        if (alive) {
+          setPreview(null);
+          ctx.navigate('#/scan/review');
+        }
         return;
       }
-      goReview(r.result, 'scan');
+      if (!alive) return;
+      renderUsage();
+      showError(new ScanError('IMAGE_UNREADABLE', { message: '商品を読み取れませんでした。撮り直すか、手入力してください' }));
     } catch (e) {
       if (!alive) return;
       if (e instanceof ScanError) {
@@ -242,7 +274,13 @@ export function render(container, params, ctx) {
       input.value = '';
     });
   }
-  scanBtn.addEventListener('click', () => withBusy(scanBtn, doScan).finally(updateButton));
+  /** 読み取り（[読み取る] と「もう一度」で共通。実行中は [読み取る] を無効にして二重送信を防ぐ） */
+  function runScan() {
+    return withBusy(scanBtn, doScan).finally(() => {
+      if (alive) updateButton();
+    });
+  }
+  scanBtn.addEventListener('click', runScan);
   storeSel.addEventListener('change', () => fStore.setError(''));
 
   if (!state.data.stores.length) {
@@ -267,12 +305,20 @@ export function render(container, params, ctx) {
 
   // 利用可否（デモで Claude の読み取りが使えない場合など）
   Promise.resolve(scanner?.status?.()).then((s) => {
-    if (!alive || !s || s.available) return;
-    setUnavailable(s.message);
-  }).catch(() => {});
+    if (!alive) return;
+    statusKnown = true;
+    if (s && !s.available) setUnavailable(s.message);
+    else updateButton();
+  }).catch(() => {
+    if (!alive) return;
+    statusKnown = true;
+    updateButton();
+  });
 
   return () => {
     alive = false;
+    prepared = null;
+    preparedFrom = null;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
   };
 }

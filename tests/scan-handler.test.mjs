@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createScanHandler } from '../netlify/lib/scan-handler.mjs';
+import { createScanHandler, geminiBudgetMs, REQUEST_BUDGET_MS } from '../netlify/lib/scan-handler.mjs';
 import { createMockFetch, createLog } from './helpers/mock-fetch.mjs';
 
 const NOW = new Date('2026-12-09T03:00:00.000Z'); // 12:00 JST（冬: 窓の開始は 12/8 17:00 JST = 08:00Z）
@@ -17,14 +17,30 @@ const geminiOk = (items = [{ name: '明治おいしい牛乳', price_incl_tax: 2
   body: { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ image_kind: 'price_tag', store_name: null, items }) }] } }] },
 });
 
-function routes({ count = 3, gemini = () => geminiOk(), members = [{ family_id: 'fam1', role: 'member' }], userStatus = 200, logStatus = 201, countStatus = 200 } = {}) {
-  return createMockFetch([
+/** scan_reserve / scan_finish を模した DB（予約はアトミック: 件数の確認と追加を同時に行う） */
+function createDb(count = 3) {
+  const db = { count, rows: [], finished: [] };
+  db.reserve = (c) => {
+    const { p_limit: limit } = c.json;
+    if (db.count >= limit) return { status: 200, body: { ok: false, count: db.count } };
+    db.count += 1;
+    const id = `r${db.count}`;
+    db.rows.push({ id, ...c.json });
+    return { status: 200, body: { ok: true, id, count: db.count } };
+  };
+  return db;
+}
+
+function routes({ count = 3, db = createDb(count), gemini = () => geminiOk(), members = [{ family_id: 'fam1', role: 'member' }], userStatus = 200, finishStatus = 204, reserveStatus = 200 } = {}) {
+  const f = createMockFetch([
     { method: 'GET', url: 'https://p.supabase.co/auth/v1/user', respond: () => ({ status: userStatus, body: { id: UID, email: 'a@example.com' } }) },
     { method: 'GET', url: /\/rest\/v1\/family_members/, respond: () => ({ status: 200, body: members }) },
-    { method: 'GET', url: /\/rest\/v1\/scan_logs/, respond: () => ({ status: countStatus, headers: { 'Content-Range': `0-0/${count}` }, body: [] }) },
-    { method: 'POST', url: /\/rest\/v1\/scan_logs/, respond: () => ({ status: logStatus }) },
+    { method: 'POST', url: /\/rest\/v1\/rpc\/scan_reserve$/, respond: (c) => (reserveStatus === 200 ? db.reserve(c) : { status: reserveStatus, body: { message: 'x' } }) },
+    { method: 'POST', url: /\/rest\/v1\/rpc\/scan_finish$/, respond: (c) => { db.finished.push(c.json); return { status: finishStatus }; } },
     { method: 'POST', url: /generativelanguage\.googleapis\.com/, respond: (c) => gemini(c) },
   ]);
+  f.db = db;
+  return f;
 }
 
 function req(body, { method = 'POST', auth = `Bearer ${TOKEN}` } = {}) {
@@ -35,15 +51,16 @@ function req(body, { method = 'POST', auth = `Bearer ${TOKEN}` } = {}) {
   });
 }
 
-async function run(fetch, body = { mode: 'tag', image: { mimeType: 'image/jpeg', data: IMG } }, { e = env, opts, log = createLog() } = {}) {
-  const h = createScanHandler({ env: e, fetch, now: () => NOW, sleep: async () => {}, log });
+async function run(fetch, body = { mode: 'tag', image: { mimeType: 'image/jpeg', data: IMG } }, { e = env, opts, log = createLog(), now = () => NOW } = {}) {
+  const h = createScanHandler({ env: e, fetch, now, sleep: async () => {}, log });
   const res = await h(req(body, opts));
   const text = await res.text();
   return { res, status: res.status, body: JSON.parse(text), text, log };
 }
 
 const calledGemini = (f) => f.calls.some((c) => c.url.includes('generativelanguage'));
-const logCalls = (f) => f.calls.filter((c) => c.method === 'POST' && c.url.includes('/scan_logs'));
+const reserveCalls = (f) => f.calls.filter((c) => c.url.includes('/rpc/scan_reserve'));
+const finishCalls = (f) => f.calls.filter((c) => c.url.includes('/rpc/scan_finish'));
 
 test('GET は 405（何も呼ばない）', async () => {
   const f = routes();
@@ -71,7 +88,22 @@ test('トークンなし 401、/auth/v1/user 401 → 401、非所属 403（Gemin
   assert.equal(r.status, 403);
   assert.equal(r.body.error.code, 'NOT_MEMBER');
   assert.ok(!calledGemini(f));
-  assert.equal(logCalls(f).length, 0);
+  assert.equal(reserveCalls(f).length, 0);
+});
+
+test('トークンが無ければ本文を読まずに 401（L-3）', async () => {
+  const f = routes();
+  let read = false;
+  const h = createScanHandler({ env, fetch: f, now: () => NOW, log: createLog() });
+  const fakeReq = {
+    method: 'POST',
+    headers: new Headers({ 'Content-Type': 'application/json' }),
+    arrayBuffer: async () => { read = true; return new ArrayBuffer(0); },
+  };
+  const res = await h(fakeReq);
+  assert.equal(res.status, 401);
+  assert.equal(read, false);
+  assert.equal(f.calls.length, 0);
 });
 
 test('入力不正は 400（認証より前に判定）: mode・MIME・base64 以外・3,500,001 文字・JSON 不正', async () => {
@@ -98,20 +130,84 @@ test('入力不正は 400（認証より前に判定）: mode・MIME・base64 �
   assert.equal(r.status, 200);
 });
 
-test('日次上限: 件数クエリの日時は太平洋時間 0 時（Z 形式）、上限到達で 429 DAILY_LIMIT（Gemini を呼ばず記録しない）', async () => {
+test('日次上限: scan_reserve に太平洋時間の 1 日（下限・上限とも Z 形式）を渡し、上限到達で 429 DAILY_LIMIT（Gemini を呼ばない）', async () => {
   const f = routes({ count: 100 });
   const r = await run(f);
   assert.equal(r.status, 429);
   assert.equal(r.body.error.code, 'DAILY_LIMIT');
   assert.deepEqual(r.body.usage, { count: 100, limit: 100, remaining: 0, resetsAt: '2026-12-09T08:00:00.000Z' });
   assert.ok(!calledGemini(f));
-  assert.equal(logCalls(f).length, 0);
-  const q = f.calls.find((c) => c.method === 'GET' && c.url.includes('/scan_logs'));
-  const u = new URL(q.url);
-  assert.equal(u.searchParams.get('created_at'), 'gte.2026-12-08T08:00:00.000Z');
-  assert.equal(u.searchParams.get('limit'), '1');
-  assert.equal(q.headers.prefer, 'count=exact');
-  assert.equal(q.headers.authorization, `Bearer ${TOKEN}`); // ユーザー JWT（RLS 適用）
+  assert.equal(finishCalls(f).length, 0);
+  const q = reserveCalls(f)[0];
+  assert.deepEqual(q.json, { p_mode: 'tag', p_limit: 100, p_since: '2026-12-08T08:00:00.000Z', p_until: '2026-12-09T08:00:00.000Z' });
+  assert.equal(q.headers.authorization, `Bearer ${TOKEN}`); // ユーザー JWT（RPC 内で家族を判定）
+  // 直接の scan_logs への書き込み・件数取得はしない（確認と予約は RPC で一度に）
+  assert.ok(!f.calls.some((c) => c.url.includes('/rest/v1/scan_logs')));
+});
+
+test('同時リクエスト: 残り 2 回のところへ 5 件同時に来ても Gemini を呼ぶのは 2 件だけ（M-1）', async () => {
+  const db = createDb(98);
+  let geminiCalls = 0;
+  const f = routes({
+    db,
+    gemini: async () => {
+      geminiCalls++;
+      await new Promise((r) => setTimeout(r, 20)); // Gemini の待ち時間の間に他のリクエストが来る
+      return geminiOk();
+    },
+  });
+  const h = createScanHandler({ env, fetch: f, now: () => NOW, sleep: async () => {}, log: createLog() });
+  const body = { mode: 'tag', image: { mimeType: 'image/jpeg', data: IMG } };
+  const res = await Promise.all(Array.from({ length: 5 }, () => h(req(body))));
+  const statuses = res.map((x) => x.status).sort();
+  assert.deepEqual(statuses, [200, 200, 429, 429, 429]);
+  assert.equal(geminiCalls, 2);
+  assert.equal(db.count, 100);
+  assert.equal(db.finished.length, 2);
+});
+
+test('scan_reserve が 401 → 401、通信失敗・不正な応答 → 502 UPSTREAM_ERROR（Gemini を呼ばない）', async () => {
+  let f = routes({ reserveStatus: 401 });
+  let r = await run(f);
+  assert.equal(r.status, 401);
+  assert.equal(r.body.error.code, 'UNAUTHENTICATED');
+  assert.ok(!calledGemini(f));
+  f = routes({ reserveStatus: 404 }); // 0002 未実行（関数がない）
+  r = await run(f);
+  assert.equal(r.status, 502);
+  assert.equal(r.body.error.code, 'UPSTREAM_ERROR');
+  assert.ok(!calledGemini(f));
+});
+
+test('時間予算: Gemini の待ち時間はリクエスト開始から 50 秒まで（L-1）', async () => {
+  assert.equal(geminiBudgetMs(0, 10_000, 45_000), 40_000);
+  assert.equal(geminiBudgetMs(0, 1_000, 45_000), 45_000);
+  assert.equal(geminiBudgetMs(0, 60_000, 45_000), 0);
+  assert.equal(REQUEST_BUDGET_MS, 50_000);
+  // 認証・予約が遅く残りが 3 秒未満 → Gemini を呼ばず 504、予約行には結果を記録
+  let t = NOW.getTime();
+  const f = routes();
+  const wrapped = async (url, init) => {
+    if (!String(url).includes('scan_finish')) t += 16_000; // 認証・所属・予約でそれぞれ 16 秒
+    return f(url, init);
+  };
+  wrapped.calls = f.calls;
+  const r = await run(wrapped, undefined, { now: () => new Date(t) });
+  assert.equal(r.status, 504);
+  assert.equal(r.body.error.code, 'GEMINI_TIMEOUT');
+  assert.ok(!calledGemini(f));
+  assert.deepEqual(finishCalls(f)[0].json, { p_id: 'r4', p_ok: false, p_error_code: 'GEMINI_TIMEOUT' });
+  // 経過 30 秒（認証・所属・予約で各 10 秒）なら Gemini は呼ばれ、成功する
+  let t2 = NOW.getTime();
+  let signalMs = null;
+  const f2 = routes({ gemini: (c) => { signalMs = c.signal; return geminiOk(); } });
+  const w2 = async (url, init) => {
+    if (String(url).includes('/rest/v1/') || String(url).includes('/auth/')) t2 += 10_000;
+    return f2(url, init);
+  };
+  const r2 = await run(w2, undefined, { now: () => new Date(t2) });
+  assert.equal(r2.status, 200);
+  assert.ok(signalMs instanceof AbortSignal);
 });
 
 test('SCAN_DAILY_LIMIT で上限を変更できる（既定 100）', async () => {
@@ -125,7 +221,7 @@ test('SCAN_DAILY_LIMIT で上限を変更できる（既定 100）', async () =>
   assert.deepEqual(r2.body.usage, { count: 100, limit: 100, remaining: 0, resetsAt: '2026-12-09T08:00:00.000Z' });
 });
 
-test('正常系: 200・result・usage（今回分を含む）・scan_logs に ok=true を記録・既定モデル', async () => {
+test('正常系: 200・result・usage（今回分を含む）・scan_finish で ok=true を記録・既定モデル', async () => {
   const f = routes({ count: 3 });
   const r = await run(f);
   assert.equal(r.status, 200);
@@ -137,9 +233,9 @@ test('正常系: 200・result・usage（今回分を含む）・scan_logs に ok
   assert.equal(it.priceInclTax, 257);
   assert.equal(it.quantity, 1000);
   assert.equal(it.unit, 'ml');
-  const logs = logCalls(f);
+  const logs = finishCalls(f);
   assert.equal(logs.length, 1);
-  assert.deepEqual(logs[0].json, { mode: 'tag', ok: true, error_code: null });
+  assert.deepEqual(logs[0].json, { p_id: 'r4', p_ok: true, p_error_code: null });
   assert.equal(logs[0].headers.authorization, `Bearer ${TOKEN}`);
   // Gemini 呼び出し
   const g = f.calls.find((c) => c.url.includes('generativelanguage'));
@@ -170,13 +266,13 @@ test('GEMINI_API_KEY が無ければ 500 SERVER_MISCONFIG（Gemini を呼ばな�
   assert.ok(!calledGemini(f));
 });
 
-test('Gemini 失敗でも scan_logs に ok=false と error_code を記録し、usage を付ける', async () => {
+test('Gemini 失敗でも scan_finish で ok=false と error_code を記録し、usage を付ける', async () => {
   const f = routes({ count: 5, gemini: () => ({ status: 503, body: '{}' }) });
   const r = await run(f);
   assert.equal(r.status, 502);
   assert.equal(r.body.error.code, 'GEMINI_UNAVAILABLE');
   assert.equal(r.body.usage.count, 6);
-  assert.deepEqual(logCalls(f)[0].json, { mode: 'tag', ok: false, error_code: 'GEMINI_UNAVAILABLE' });
+  assert.deepEqual(finishCalls(f)[0].json, { p_id: 'r6', p_ok: false, p_error_code: 'GEMINI_UNAVAILABLE' });
   assert.equal(f.calls.filter((c) => c.url.includes('generativelanguage')).length, 2); // 1 回リトライ
 });
 
@@ -187,7 +283,7 @@ test('Gemini 429 PerDay → 429 GEMINI_QUOTA_EXHAUSTED、PerMinute → GEMINI_RA
   assert.equal(r.status, 429);
   assert.equal(r.body.error.code, 'GEMINI_QUOTA_EXHAUSTED');
   assert.ok(r.body.usage);
-  assert.equal(logCalls(f)[0].json.error_code, 'GEMINI_QUOTA_EXHAUSTED');
+  assert.equal(finishCalls(f)[0].json.p_error_code, 'GEMINI_QUOTA_EXHAUSTED');
 
   f = routes({ gemini: () => ({ status: 429, headers: { 'Retry-After': '20' }, body: { error: { message: 'per minute' } } }) });
   r = await run(f);
@@ -201,7 +297,7 @@ test('Gemini の出力が JSON でない → 502 PARSE_ERROR、other → 422 IMA
   let r = await run(f);
   assert.equal(r.status, 502);
   assert.equal(r.body.error.code, 'PARSE_ERROR');
-  assert.equal(logCalls(f)[0].json.error_code, 'PARSE_ERROR');
+  assert.equal(finishCalls(f)[0].json.p_error_code, 'PARSE_ERROR');
 
   f = routes({ gemini: () => ({ status: 200, body: { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"image_kind":"other","items":[]}' }] } }] } }) });
   r = await run(f);
@@ -210,15 +306,15 @@ test('Gemini の出力が JSON でない → 502 PARSE_ERROR、other → 422 IMA
   assert.equal(r.body.error.message, '値札・チラシとして読み取れませんでした');
 });
 
-test('scan_logs の記録に失敗しても結果は返す', async () => {
-  const f = routes({ logStatus: 500 });
+test('結果の記録（scan_finish）に失敗しても結果は返す', async () => {
+  const f = routes({ finishStatus: 500 });
   const r = await run(f);
   assert.equal(r.status, 200);
-  assert.ok(r.log.lines.some(([k, l]) => k === 'error' && l.includes('scan_logs HTTP_500')));
+  assert.ok(r.log.lines.some(([k, l]) => k === 'error' && l.includes('scan_finish HTTP_500')));
 });
 
-test('件数の取得に失敗したら 502 UPSTREAM_ERROR（Gemini を呼ばない）', async () => {
-  const f = routes({ countStatus: 500 });
+test('予約に失敗したら 502 UPSTREAM_ERROR（Gemini を呼ばない）', async () => {
+  const f = routes({ reserveStatus: 500 });
   const r = await run(f);
   assert.equal(r.status, 502);
   assert.equal(r.body.error.code, 'UPSTREAM_ERROR');

@@ -154,6 +154,33 @@ await scenario('scan-with-sample', { claude: fakeClaude }, async (page, shot) =>
   if (calls !== 1) throw new Error(`sample.json の呼び出し回数 ${calls}`);
 });
 
+// 2b. 1 回目は失敗（再試行できるエラー）→「もう一度」で同じ写真を再送して成功（レビュー P2 M-3）
+const flakyClaude = () => {
+  let n = 0;
+  window.claude = {
+    async use() {
+      return {
+        async limits() { return { images: true }; },
+        async json() {
+          n++;
+          if (n === 1) throw Object.assign(new Error('temporary'), { code: 'internal' });
+          return { image_kind: 'price_tag', items: [{ name: 'バナナ', price_incl_tax: 178, is_sale: false, confidence: 0.9 }] };
+        },
+      };
+    },
+  };
+};
+await scenario('scan-retry', { claude: flakyClaude }, async (page, shot) => {
+  await page.click('a.tab[href="#/scan"]');
+  await pickImage(page);
+  await page.click('button:has-text("読み取る")');
+  await page.waitForSelector('.error-box button:has-text("もう一度")');
+  await shot('17-scan-retry-error.png');
+  await page.click('.error-box button:has-text("もう一度")');
+  await page.waitForSelector('.review-item');
+  await shot('18-scan-retry-success.png');
+});
+
 // 3. sample が not_granted → 機能を隠してサンプル結果へ
 const deniedClaude = () => {
   window.claude = { async use() { return { async limits() { return { images: true }; }, async json() { throw Object.assign(new Error('no'), { code: 'not_granted' }); } }; } };

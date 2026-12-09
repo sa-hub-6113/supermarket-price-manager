@@ -124,6 +124,11 @@ test('P2 の公開物・Functions・SQL がそろっている', () => {
   const sql = read(join(root, 'supabase', 'migrations', '0002_scan.sql'));
   assert.ok(sql.includes('enable row level security'));
   assert.ok(!/create policy[^;]*for (delete|update)/i.test(sql), 'scan_logs は削除・更新不可');
+  // 利用者は scan_logs に直接書けない（RPC scan_reserve / scan_finish 経由のみ。レビュー P2 M-1・M-2）
+  assert.ok(!/grant[^;]*insert[^;]*scan_logs/i.test(sql), 'scan_logs への insert 権限を与えない');
+  assert.match(sql, /grant select on public\.scan_logs to authenticated/);
+  assert.match(sql, /pg_advisory_xact_lock/);
+  assert.match(sql, /created_at >= p_since and created_at < p_until/);
 });
 
 test('package.json に依存がない', () => {
