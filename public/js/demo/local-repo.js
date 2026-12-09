@@ -5,7 +5,8 @@ import { round3 } from '../lib/units.js';
 import { isUuid } from '../lib/validate.js';
 
 export const DB_KEY = 'db';
-export const DB_VERSION = 1;
+/** 2: P3 でサンプルのセールを追加（古い保存データは作り直す） */
+export const DB_VERSION = 2;
 
 const PRODUCT_WRITABLE = ['name', 'name_key', 'quantity', 'unit', 'is_per_100g', 'brand', 'category', 'note'];
 const PRICE_WRITABLE = ['kind', 'price_incl_tax', 'price_excl_tax', 'tax_rate', 'sale_start', 'sale_end', 'observed_on', 'note'];
@@ -341,6 +342,29 @@ export function createLocalRepo(deps) {
       const d = load();
       d.prices = d.prices.filter((x) => x.id !== id);
       save();
+    },
+
+    // --- セール・稼働状況（P3） ---
+    /** rpc/mark_sales_seen と同じ（自分の last_seen_sales_at を今にする） */
+    async markSalesSeen() {
+      const m = load().members.find((x) => x.user_id === me());
+      if (m) m.last_seen_sales_at = ts();
+      save();
+    },
+    /** 稼働状況（デモ用の値: 直近の 07:00 JST に成功した扱い） */
+    async getHeartbeat() {
+      const t = now().getTime();
+      const DAY = 86400000;
+      // 07:00 JST = 22:00 UTC
+      let run = Math.floor((t - 22 * 3600000) / DAY) * DAY + 22 * 3600000;
+      if (run > t) run -= DAY;
+      return {
+        last_run_at: new Date(run).toISOString(),
+        last_result: {
+          ok: true, features: ['heartbeat', 'sale_notify', 'scan_cleanup'], skipped: [],
+          claimed: 3, families: 1, sent: 2, gone: 0, failed: 0, scanLogsDeleted: 0, ms: 870, error: null,
+        },
+      };
     },
   };
 

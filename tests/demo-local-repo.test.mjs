@@ -1,7 +1,7 @@
 // デモ版の localRepo: P1 の repo（Supabase の SQL）と同じ結果になること。localStorage はモック。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createLocalRepo, DB_KEY } from '../public/js/demo/local-repo.js';
+import { createLocalRepo, DB_KEY, DB_VERSION } from '../public/js/demo/local-repo.js';
 import { createSeed, DEMO_USER } from '../public/js/demo/sample-data.js';
 import { createStore } from '../public/js/storage.js';
 import { createState } from '../public/js/state.js';
@@ -24,7 +24,7 @@ let n = 0;
 const seqUuid = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
 function emptySeed() {
   return ({ now, uuid }) => ({
-    version: 1, me: DEMO_USER.id, family: { id: uuid(), name: 'デモ家族' },
+    version: DB_VERSION, me: DEMO_USER.id, family: { id: uuid(), name: 'デモ家族' },
     members: [{ user_id: DEMO_USER.id, email: DEMO_USER.email, display_name: 'デモ', role: 'owner', created_at: now.toISOString() }],
     allowed: [{ email: DEMO_USER.email, role: 'owner', created_at: now.toISOString() }],
     stores: [], products: [], aliases: [], prices: [],
@@ -335,4 +335,115 @@ test('sample scanner: images 不可・not_granted は機能を隠す、rate_limi
   assert.equal(n429, 1);
   const other = createSampleScanner({ getClaude: () => ({ use: async () => ({ limits: async () => ({ images: true }), json: async () => { throw Object.assign(new Error('x'), { code: 'internal' }); } }) }) });
   await assert.rejects(other.scan({ mode: 'tag', image: { blob: {} }, today: TODAY }), (e) => e.code === 'SAMPLE_FAILED' && e.retryable);
+});
+
+// ---------------- P3: セール・稼働状況・チラシ ----------------
+import { unseenCount, saleListRows } from '../public/js/lib/sale.js';
+import { heartbeatStatus } from '../public/js/lib/heartbeat.js';
+import { sampleFlyerRawResult } from '../public/js/demo/sample-scanner.js';
+import { mergeFlyerResults } from '../public/js/lib/flyer.js';
+
+test('[P3] サンプルデータ: 起動直後に開催中セールと新着（ハナコの登録）があり、自分の登録は新着にしない', async () => {
+  const { repo } = makeRepo({ seed: createSeed });
+  const state = createState(repo, { now: () => NOW, heartbeat: true });
+  await state.reload();
+  const me = state.data.members.find((m) => m.user_id === DEMO_USER.id);
+  const opts = { lastSeenAt: me.last_seen_sales_at, myUserId: DEMO_USER.id, today: TODAY };
+  const n = unseenCount(state.data.prices, opts);
+  assert.ok(n >= 3, `新着 ${n}`);
+  const active = saleListRows({ prices: state.data.prices, products: state.data.products, stores: state.data.stores, today: TODAY, ...opts });
+  assert.ok(active.length >= 5);
+  assert.ok(active.some((r) => r.unseen) && active.some((r) => !r.unseen));
+  assert.ok(active.some((r) => r.lowest));
+  assert.ok(active.some((r) => r.discount > 0));
+  assert.ok(saleListRows({ prices: state.data.prices, products: state.data.products, stores: state.data.stores, today: TODAY, tab: 'upcoming', ...opts }).length >= 2);
+  // 稼働状況（デモ用の値）は直近の 07:00 JST で成功
+  assert.equal(heartbeatStatus(state.data.heartbeat, NOW), 'ok');
+  assert.equal(state.data.heartbeat.last_run_at, '2026-12-08T22:00:00.000Z'); // 12/9 12:00 JST の直近の 07:00
+});
+
+test('[P3] markSalesSeen で新着が 0 になる（rpc/mark_sales_seen と同じ）', async () => {
+  let t = NOW.getTime();
+  const { repo } = makeRepo({ seed: createSeed, now: () => new Date(t) });
+  const state = createState(repo, { now: () => NOW });
+  await state.reload();
+  const count = () => {
+    const me = state.data.members.find((m) => m.user_id === DEMO_USER.id);
+    return unseenCount(state.data.prices, { lastSeenAt: me.last_seen_sales_at, myUserId: DEMO_USER.id, today: TODAY });
+  };
+  assert.ok(count() > 0);
+  t += 1000;
+  await repo.markSalesSeen();
+  await state.reload(['members']);
+  assert.equal(count(), 0);
+});
+
+test('[P3] 古い版（v1）の保存データは作り直す（新しいサンプルのセールを入れる）', async () => {
+  const backend = memStorage();
+  backend.setItem(`spm-demo:${DB_KEY}`, JSON.stringify({ version: 1, me: DEMO_USER.id, stores: [], products: [], prices: [], members: [], allowed: [], aliases: [] }));
+  const storage = createStore('local', { prefix: 'spm-demo:', backend });
+  const repo = createLocalRepo({ storage, seed: createSeed, now: () => NOW });
+  assert.equal((await repo.listStores()).length, 3);
+});
+
+test('[P3] サンプルのチラシ（上半分＋下半分）: マージ → 確認 → 登録 → 開催中のセール一覧に出る', async () => {
+  const { repo } = makeRepo({ seed: createSeed });
+  const state = createState(repo, { now: () => NOW });
+  await state.reload();
+  const s = createSampleScanner({ getClaude: () => null });
+  const top = { ...s.sampleResult('flyer', TODAY, 1), parts: 1 };
+  const bottom = s.sampleResult('flyer', TODAY, 2);
+  assert.equal(top.items.length, sampleFlyerRawResult(TODAY, 1).items.length);
+  const m = mergeFlyerResults(top, bottom);
+  assert.equal(m.merged, 2);
+  assert.equal(m.suspects, 1);
+  const items = toReviewItems(m.result, { mode: 'flyer', products: state.data.products, aliases: state.data.aliases });
+  assert.ok(items.every((x) => x.kind === 'sale' && x.saleStart === TODAY));
+  assert.ok(items.find((x) => x.name === 'たまご').productId); // 既存商品へ自動で紐づく
+  const storeB = state.data.stores.find((x) => x.name === 'Bマート').id;
+  const plan = buildSavePlan(items, { storeId: storeB, mode: 'flyer', products: state.data.products, prices: state.data.prices, today: TODAY });
+  assert.equal(plan.ok, true, JSON.stringify(plan.errors));
+  const r = await repo.savePrices(plan.payload);
+  assert.equal(r.saved + r.skipped_duplicates + plan.updates.length, items.length);
+  assert.equal(r.skipped_duplicates, 1); // 絹豆腐 48円（本日限り）は登録済みのセールと同じ
+  await state.reload(['products', 'prices']);
+  const rows = saleListRows({ prices: state.data.prices, products: state.data.products, stores: state.data.stores, today: TODAY, myUserId: DEMO_USER.id });
+  assert.ok(rows.some((x) => x.product.name === 'サラダ油' && x.storeName === 'Bマート'));
+  assert.ok(state.data.prices.filter((p) => p.source === 'flyer').length >= r.saved);
+});
+
+test('[P3] sample scanner（チラシ）: sample(...) を default で呼び {text, truncated} を使う。切れていても読めた分を返す', async () => {
+  const calls = [];
+  const full = JSON.stringify({ image_kind: 'flyer', period_start: TODAY, period_end: TODAY, items: [{ name: '白菜', price_incl_tax: 198, is_sale: true, confidence: 0.9 }, { name: '大根', price_incl_tax: 128, is_sale: true, confidence: 0.9 }] });
+  let reply = { text: full, truncated: false };
+  const fn = async (input, opts) => { calls.push({ input, opts }); return reply; };
+  fn.limits = async () => ({ images: true });
+  fn.json = async () => { throw new Error('json は使わない'); };
+  const s = createSampleScanner({ getClaude: () => ({ use: async () => fn }) });
+  const blob = { size: 1 };
+  const r = await s.scan({ mode: 'flyer', image: { blob }, today: TODAY });
+  assert.equal(r.result.items.length, 2);
+  assert.equal(r.result.truncated, false);
+  assert.equal(calls[0].opts.modelTier, 'default');
+  assert.equal(calls[0].opts.images[0], blob);
+  assert.equal(calls[0].input, buildSamplePrompt('flyer', TODAY));
+  reply = { text: full.slice(0, full.indexOf('大根') + 1), truncated: true };
+  const r2 = await s.scan({ mode: 'flyer', image: { blob }, today: TODAY });
+  assert.deepEqual(r2.result.items.map((x) => x.name), ['白菜']);
+  assert.equal(r2.result.truncated, true);
+  reply = { text: '{"image_kind":"flyer","items":[{"na', truncated: true };
+  await assert.rejects(s.scan({ mode: 'flyer', image: { blob }, today: TODAY }), (e) => e.code === 'GEMINI_TRUNCATED');
+  // 値札は従来どおり sample.json（quick）
+  const tagCalls = [];
+  const fn2 = async () => { throw new Error('使わない'); };
+  fn2.limits = async () => ({ images: true });
+  fn2.json = async (input, opts) => { tagCalls.push(opts); return { image_kind: 'price_tag', items: [{ name: '牛乳', price_incl_tax: 198, is_sale: false, confidence: 0.9 }] }; };
+  const s2 = createSampleScanner({ getClaude: () => ({ use: async () => fn2 }) });
+  await s2.scan({ mode: 'tag', image: { blob }, today: TODAY });
+  assert.equal(tagCalls[0].modelTier, 'quick');
+  // sample が関数でない（json だけ）環境ではチラシも sample.json（default）
+  const jsonOnly = { limits: async () => ({ images: true }), json: async (i, o) => { tagCalls.push(o); return JSON.parse(full); } };
+  const s3 = createSampleScanner({ getClaude: () => ({ use: async () => jsonOnly }) });
+  assert.equal((await s3.scan({ mode: 'flyer', image: { blob }, today: TODAY })).result.items.length, 2);
+  assert.equal(tagCalls[1].modelTier, 'default');
 });

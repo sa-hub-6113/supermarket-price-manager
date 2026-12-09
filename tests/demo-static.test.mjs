@@ -59,6 +59,19 @@ test('デモの sample 呼び出しは仕様どおり（window.claude ? await us
   assert.match(s, /\.limits\(\)/);
 });
 
+test('[P3] デモ: チラシ・セールが有効、通知は渡さない（SW を使わない）、チラシの sample は default と {text, truncated}', () => {
+  const main = code(read('js/demo/demo-main.js'));
+  assert.match(main, /FEATURES: \['scan', 'flyer', 'sales'\]/);
+  assert.match(main, /push: null/);
+  const files = demoFiles();
+  for (const f of ['js/views/sales.js', 'js/lib/sale.js', 'js/lib/heartbeat.js', 'js/lib/flyer.js']) assert.ok(files.includes(f), f);
+  assert.ok(!files.includes('js/push.js'));
+  const sc = code(read('js/demo/sample-scanner.js'));
+  assert.match(sc, /modelTier: 'default'/);
+  assert.match(sc, /out\?\.truncated/);
+  assert.match(code(read('js/views/settings.js')), /デモ版では通知は試せません（本番で利用可）/);
+});
+
 test('netlify.toml: 本番では /demo.html をトップへ転送する', () => {
   const t = readFileSync(join(root, 'netlify.toml'), 'utf8');
   assert.match(t, /from = "\/demo\.html"\s+to = "\/"\s+status = 302\s+force = true/);

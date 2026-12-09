@@ -44,11 +44,11 @@ export function createSeed({ now, uuid }) {
   const products = Object.values(P);
 
   let seq = 0;
-  const price = (p, storeId, priceInclTax, { kind = 'regular', start = null, end = null, observed = 0, who = me, excl = null, rate = null, note = null } = {}) => {
+  const price = (p, storeId, priceInclTax, { kind = 'regular', start = null, end = null, observed = 0, who = me, excl = null, rate = null, note = null, source = 'manual' } = {}) => {
     seq++;
     return {
       id: uuid(), product_id: p.id, store_id: storeId, kind, price_incl_tax: priceInclTax,
-      price_excl_tax: excl, tax_rate: rate, sale_start: start, sale_end: end, source: 'manual',
+      price_excl_tax: excl, tax_rate: rate, sale_start: start, sale_end: end, source,
       observed_on: day(observed), note, push_notified_at: null,
       created_at: at(observed - 0.01 * seq), created_by: who, updated_at: at(observed - 0.01 * seq), updated_by: who,
     };
@@ -77,6 +77,11 @@ export function createSeed({ now, uuid }) {
     price(P.tofu, B, 58, { observed: -7, who: hanako }),
     price(P.natto, A, 98, { observed: -2 }),
     price(P.natto, B, 88, { kind: 'sale', start: day(-2), end: day(4), observed: -2 }),
+    // P3: セール一覧・新着バッジ用（ハナコが今日チラシから登録 = 自分にとっての新着）
+    price(P.egg, C, 198, { kind: 'sale', start: day(0), end: day(2), observed: 0, who: hanako, note: 'お一人様1パック限り', source: 'flyer' }),
+    price(P.bread, A, 128, { kind: 'sale', start: day(-1), end: day(1), observed: 0, who: hanako, source: 'flyer' }),
+    price(P.tofu, B, 48, { kind: 'sale', start: day(0), end: day(0), observed: 0, note: '本日限り' }),
+    price(P.pbMilk, B, 178, { kind: 'sale', start: day(2), end: day(4), observed: 0, who: hanako, source: 'flyer' }), // 開催予定
   ];
 
   const aliases = [
@@ -84,12 +89,13 @@ export function createSeed({ now, uuid }) {
   ];
 
   return {
-    version: 1,
+    version: 2,
     me,
     family: { id: familyId, name: DEMO_FAMILY_NAME },
     members: [
-      { user_id: me, email: DEMO_USER.email, display_name: 'デモユーザー', role: 'owner', last_seen_sales_at: null, created_at: at(-40) },
-      { user_id: hanako, email: DEMO_MEMBER.email, display_name: 'ハナコ', role: 'member', last_seen_sales_at: null, created_at: at(-35) },
+      // 最後にセール一覧を見たのは 3 日前（それ以降にハナコが登録したセールが「新着」）
+      { user_id: me, email: DEMO_USER.email, display_name: 'デモユーザー', role: 'owner', last_seen_sales_at: at(-3), created_at: at(-40) },
+      { user_id: hanako, email: DEMO_MEMBER.email, display_name: 'ハナコ', role: 'member', last_seen_sales_at: at(-1), created_at: at(-35) },
     ],
     allowed: [
       { email: DEMO_USER.email, role: 'owner', created_at: at(-40), invited_by: null },

@@ -1,4 +1,6 @@
 // デモ版（public/demo.html）をブラウザで開いて主要画面のスクリーンショットを撮り、コンソールエラーが無いことを確かめる。
+// P3: セール一覧・チラシ取込（sample なし／sample あり／出力が途中で切れた場合／値札モードでチラシ）・通知設定の案内、
+// 本番 index.html がログイン画面まで起動することも確認する。
 // 依存追加なしで動かすため、Playwright はこのリポジトリの依存ではなく、環境にあるものを使う:
 //   PLAYWRIGHT_MODULE=/opt/npm-tools/node_modules/playwright CHROME=/usr/bin/google-chrome node scripts/demo-screenshots.mjs [出力先]
 // artifact の制約を模して、静的サーバー以外への通信はすべて遮断し、Service Worker が登録されないことも確認する。
@@ -35,7 +37,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR
 const browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
 const results = [];
 
-async function scenario(name, { claude = null } = {}, steps) {
+async function scenario(name, { claude = null, path = '/demo.html', ready = '.product-list .row' } = {}, steps) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' });
   const page = await context.newPage();
   const errors = [];
@@ -55,8 +57,8 @@ async function scenario(name, { claude = null } = {}, steps) {
     await page.waitForTimeout(150);
     await page.screenshot({ path: join(outDir, file), fullPage: true });
   };
-  await page.goto(`${origin}/demo.html`);
-  await page.waitForSelector('.product-list .row');
+  await page.goto(`${origin}${path}`);
+  await page.waitForSelector(ready);
   try {
     await steps(page, shot);
   } catch (e) {
@@ -215,6 +217,166 @@ await scenario('no-storage', { claude: noStorage }, async (page, shot) => {
   await page.click('a.tab[href="#/settings"]');
   await page.waitForSelector('text=再読み込みすると最初の状態に戻ります');
   await shot('16-no-storage-settings.png');
+});
+
+// ---------------- P3 ----------------
+async function expectText(page, sel, text) {
+  const t = await page.textContent(sel);
+  if (!t || !t.includes(text)) throw new Error(`${sel} に「${text}」がない: ${String(t).slice(0, 200)}`);
+}
+
+// 6. セール一覧: 起動直後に新着バッジ → 一覧で NEW 表示 → 既読になりバッジが消える
+await scenario('sales-list', {}, async (page, shot) => {
+  await page.waitForSelector('a.tab[href="#/sales"] .tab-badge');
+  await page.waitForSelector('.banner.sale');
+  await page.click('a.tab[href="#/sales"]');
+  await page.waitForSelector('.sale-row');
+  if (!(await page.$('.sale-row .badge.new'))) throw new Error('NEW バッジがない');
+  if (!(await page.$('.sale-row .badge.best'))) throw new Error('最安バッジがない');
+  await shot('20-sales-active.png');
+  await page.waitForSelector('a.tab[href="#/sales"] .tab-badge', { state: 'detached' });
+  await page.click('.seg-btn:has-text("開催予定")');
+  await page.waitForSelector('.sale-row');
+  await shot('21-sales-upcoming.png');
+  await page.click('a.tab[href="#/products"]');
+  await page.waitForSelector('.product-list .row');
+  if (await page.$('.banner.sale')) throw new Error('既読後も新着バナーが出ている');
+});
+
+// 7. チラシ取込（sample なし）: サンプルの上半分 → 下半分を追加 → まとめて確認 → 登録 → セール一覧に反映
+await scenario('flyer-no-sample', {}, async (page, shot) => {
+  await page.click('a.tab[href="#/scan"]');
+  await page.click('.seg-btn:has-text("チラシ")');
+  await page.click('text=サンプルのチラシ（上半分）で試す');
+  await page.waitForSelector('text=サンプルのチラシ（下半分）を追加');
+  await shot('22-flyer-sample-part1.png');
+  await page.click('text=サンプルのチラシ（下半分）を追加');
+  await page.waitForSelector('.review-item');
+  await page.waitForSelector('#review-period-start');
+  const n = await page.$$eval('.review-item', (els) => els.length);
+  if (n !== 13) throw new Error(`品目数 ${n}（8 + 7 − 重なり 2 = 13 のはず）`);
+  await expectText(page, '#app', '重なっていた 2件をまとめました');
+  await expectText(page, '#app', '別の価格でも読み取られています');
+  if (!(await page.inputValue('#review-period-start'))) throw new Error('チラシ期間が入っていない');
+  await shot('23-flyer-review.png');
+  await page.click('.bottom-bar .btn.primary');
+  await page.waitForSelector('.product-list .row');
+  await page.waitForSelector('.toast.show');
+  await page.click('a.tab[href="#/sales"]');
+  await page.waitForSelector('.sale-row');
+  await expectText(page, '.sale-list', 'サラダ油');
+  await expectText(page, '.sale-list', '冷凍うどん');
+  await shot('24-flyer-registered-sales.png');
+});
+
+// 8. チラシ取込（sample あり）: sample(...) を default で呼び、{text, truncated} を使う。2 枚読んで確認画面へ
+const flyerClaude = () => {
+  const part = (i) => (i === 1
+    ? { image_kind: 'flyer', store_name: 'Cストア', period_start: null, period_end: null, items: [
+      { name: 'りんご', price_incl_tax: 98, quantity: 1, unit: '個', is_sale: true, confidence: 0.9 },
+      { name: 'みかん', price_incl_tax: 398, quantity: 1, unit: '袋', is_sale: true, confidence: 0.9 },
+    ] }
+    : { image_kind: 'flyer', items: [
+      { name: 'みかん', price_incl_tax: 398, quantity: 1, unit: '袋', is_sale: true, confidence: 0.8 },
+      { name: 'ぶどう', price_incl_tax: 498, is_sale: true, confidence: 0.9 },
+    ] });
+  const fn = async (input, opts) => {
+    if (typeof input !== 'string' || !(opts?.images?.[0] instanceof Blob) || opts.modelTier !== 'default') throw Object.assign(new Error('bad call'), { code: 'invalid' });
+    window.__flyerCalls = (window.__flyerCalls || 0) + 1;
+    return { text: JSON.stringify(part(window.__flyerCalls)), truncated: false };
+  };
+  fn.limits = async () => ({ images: true });
+  fn.json = async () => { throw Object.assign(new Error('json は使わない'), { code: 'invalid' }); };
+  window.claude = { async use(name) { return name === 'sample' ? fn : null; } };
+};
+await scenario('flyer-with-sample', { claude: flyerClaude }, async (page, shot) => {
+  await page.goto(`${origin}/demo.html#/scan?mode=flyer`);
+  await page.waitForSelector('.seg-btn.active:has-text("チラシ")');
+  await page.selectOption('#scan-store', { label: 'Cストア' });
+  await pickImage(page);
+  await page.waitForSelector('.size-warning'); // 8x8 の画像 → 小さすぎる警告
+  await page.click('button:has-text("読み取る")');
+  await page.waitForSelector('.flyer-draft');
+  await page.waitForSelector('button:has-text("2枚目を読み取る")');
+  if (!(await page.isDisabled('#scan-store'))) throw new Error('2 枚目は 1 枚目と同じ店舗に固定されるはず');
+  await shot('25-flyer-claude-part1.png');
+  await pickImage(page);
+  await page.click('button:has-text("2枚目を読み取る")');
+  await page.waitForSelector('.review-item');
+  const n = await page.$$eval('.review-item', (els) => els.length);
+  if (n !== 3) throw new Error(`品目数 ${n}（2 + 2 − 重なり 1 = 3 のはず）`);
+  // チラシ期間が読めなかった → 空。登録しようとすると入力を求める → 入力して登録
+  await page.click('.bottom-bar .btn.primary');
+  await page.waitForSelector('text=チラシ期間を入力してください');
+  await shot('26-flyer-claude-review-period-required.png');
+  const today = await page.evaluate(() => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10));
+  await page.fill('#review-period-start', today);
+  await page.fill('#review-period-end', today);
+  await page.dispatchEvent('#review-period-end', 'change');
+  await page.click('.bottom-bar .btn.primary');
+  await page.waitForSelector('.product-list .row');
+  const calls = await page.evaluate(() => window.__flyerCalls);
+  if (calls !== 2) throw new Error(`sample(...) の呼び出し回数 ${calls}`);
+  await page.click('a.tab[href="#/sales"]');
+  await expectText(page, '.sale-list', 'ぶどう');
+});
+
+// 9. チラシの出力が途中で切れた（truncated: true）→ 読めた分だけ確認画面に出し、警告を表示
+const truncatedClaude = () => {
+  const fn = async () => ({
+    text: '{"image_kind":"flyer","store_name":"Aスーパー","period_start":null,"period_end":null,"items":[{"name":"白菜","price_incl_tax":198,"is_sale":true,"confidence":0.9},{"name":"大根","price_incl_tax":128,"is_sale":true,"confidence":0.9},{"name":"長ね',
+    truncated: true,
+  });
+  fn.limits = async () => ({ images: true });
+  fn.json = async () => { throw Object.assign(new Error('truncated json'), { code: 'invalid_response' }); };
+  window.claude = { async use() { return fn; } };
+};
+await scenario('flyer-truncated', { claude: truncatedClaude }, async (page, shot) => {
+  await page.goto(`${origin}/demo.html#/scan?mode=flyer`);
+  await page.waitForSelector('.seg-btn.active:has-text("チラシ")');
+  await pickImage(page);
+  await page.click('button:has-text("読み取る")');
+  await page.waitForSelector('.flyer-draft');
+  await page.click('.flyer-draft a:has-text("確認へ進む")');
+  await page.waitForSelector('.review-item');
+  const n = await page.$$eval('.review-item', (els) => els.length);
+  if (n !== 2) throw new Error(`品目数 ${n}（切れた 3 件目を捨てて 2 件のはず）`);
+  await expectText(page, '#app', '途中で切れたため、読み取れた 2件だけを表示しています');
+  await shot('27-flyer-truncated-review.png');
+});
+
+// 10. 値札モードにチラシの画像 → 「チラシで読み直す」の案内
+const flyerInTagClaude = () => {
+  window.claude = { async use() { return { async limits() { return { images: true }; }, async json() {
+    return { image_kind: 'flyer', items: [{ name: '白菜', price_incl_tax: 198, is_sale: true, confidence: 0.9 }] };
+  } }; } };
+};
+await scenario('tag-mode-flyer-image', { claude: flyerInTagClaude }, async (page, shot) => {
+  await page.click('a.tab[href="#/scan"]');
+  await pickImage(page);
+  await page.click('button:has-text("読み取る")');
+  await page.waitForSelector('text=チラシの画像のようです');
+  await shot('28-tag-mode-flyer-image.png');
+  await page.click('button:has-text("チラシで読み直す")');
+  await page.waitForSelector('.seg-btn.active:has-text("チラシ")');
+  await page.waitForSelector('button:has-text("読み取る"):not([disabled])');
+});
+
+// 11. 通知設定: デモでは案内だけ（エラーを出さない）。稼働状況はデモ用の値
+await scenario('settings-notify', {}, async (page, shot) => {
+  await page.click('a.tab[href="#/settings"]');
+  await page.waitForSelector('.demo-push-note');
+  await expectText(page, '.demo-push-note', 'デモ版では通知は試せません（本番で利用可）');
+  await expectText(page, '.heartbeat-card', '毎日の自動処理: 最終実行');
+  await expectText(page, '.heartbeat-card', '成功');
+  if (await page.$('.notify-card button')) throw new Error('デモで通知のボタンが出ている');
+  await page.locator('.notify-card').scrollIntoViewIfNeeded();
+  await shot('29-settings-notify-demo.png');
+});
+
+// 12. 本番 index.html: ログイン画面まで起動（外部通信なし・SW 登録なし・エラーなし）
+await scenario('index-login', { path: '/index.html', ready: 'input[type="email"]' }, async (page, shot) => {
+  await shot('30-index-login.png');
 });
 
 await browser.close();
