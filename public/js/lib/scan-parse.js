@@ -68,9 +68,20 @@ export function parseScanDate(v, today) {
   return iso;
 }
 
-function clampConfidence(v) {
-  const n = parseNumber(v);
-  if (n === null) return 0.5;
+/** 自己申告が無い・読めない場合の既定値（低信頼の旗は立てない） */
+export const DEFAULT_CONFIDENCE = 0.7;
+const CONFIDENCE_WORDS = { high: 0.9, medium: 0.7, mid: 0.7, low: 0.4, '高': 0.9, '中': 0.7, '低': 0.4 };
+
+/** 0〜1 に正規化。"high"/"高" 等の語、95 や "95%" の百分率も受け付ける。 */
+export function clampConfidence(v) {
+  if (typeof v === 'string') {
+    const w = CONFIDENCE_WORDS[v.trim().toLowerCase()];
+    if (w !== undefined) return w;
+  }
+  const pct = typeof v === 'string' && /%\s*$/.test(v);
+  let n = parseNumber(pct ? v.replace(/%\s*$/, '') : v);
+  if (n === null || !Number.isFinite(n)) return DEFAULT_CONFIDENCE;
+  if (n > 1 && n <= 100 && (Number.isInteger(n) || pct)) n /= 100;
   return Math.min(1, Math.max(0, n));
 }
 

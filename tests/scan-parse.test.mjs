@@ -193,8 +193,9 @@ test('名前の正規化・空の名前は捨てる・confidence のクランプ
   assert.equal(r.result.items[0].confidence, 1);
   assert.equal(r.result.items[1].name.length, 80);
   assert.ok(r.result.items[1].flags.includes('low_confidence'));
-  assert.equal(r.result.items[2].confidence, 0.5);
-  assert.ok(r.result.items[2].flags.includes('low_confidence'));
+  // 自己申告が無い品目は既定値（0.7）で、低信頼の旗は立てない（全品目が「自信なし」になる問題の修正）
+  assert.equal(r.result.items[2].confidence, 0.7);
+  assert.ok(!r.result.items[2].flags.includes('low_confidence'));
 });
 
 test('conditions は 100 文字、brand は 40 文字で切り詰め', () => {
