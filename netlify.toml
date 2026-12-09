@@ -24,3 +24,18 @@
   [headers.values]
     Cache-Control = "no-cache"
     Service-Worker-Allowed = "/"
+
+# デモ版（public/demo.html）は Claude の artifact などで単体公開するためのもの。
+# 本番サイトでは家族が誤って開かないよう、トップへ転送する（js/demo/ のファイルは配信されても無害:
+# ブラウザ内保存のみで通信しない）。
+[[redirects]]
+  from = "/demo.html"
+  to = "/"
+  status = 302
+  force = true
+
+[[redirects]]
+  from = "/demo"
+  to = "/"
+  status = 302
+  force = true

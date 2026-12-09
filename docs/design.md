@@ -1,6 +1,6 @@
 # スーパー価格管理アプリ 設計書
 
-- 版: 1.3（2026-12-09）P2 実装に合わせて更新（既定モデル Gemini 3.5 Flash Lite、日次上限 18 → 100 回、Netlify クレジット見積り）
+- 版: 1.3（2026-12-09）P2 実装に合わせて更新（既定モデル Gemini 3.5 Flash Lite、日次上限 18 → 100 回、Netlify クレジット見積り、デモ版 8.6）
 - 履歴: 1.2（2026-12-08）レビュー（docs/review.md）とユーザー決定を反映（段階開発 P1〜P3、量り売り商品、Gemini 日次上限 18 回、flyer_imports 削除ほか。対応一覧は末尾「14. レビュー対応表」） ／ 1.1 Android のみ・Gmail SMTP・サイズ別商品・通知/デプロイ運用の確定 ／ 1.0 初版
 - 対象読者: レビューエージェント、開発・テストエージェント（本書のみを読んで作業できることを目標とする）
 - 前提: 本書の要件と「13. 確定事項」はすべてユーザー合意済み
@@ -1917,6 +1917,20 @@ Functions から共有ロジックは相対パスで import する（例: `impor
 - `scripts/gen-vapid.mjs`: `crypto.subtle.generateKey({name:'ECDSA', namedCurve:'P-256'}, true, ['sign','verify'])` → JWK を export し、`VAPID_PUBLIC_KEY`（`0x04||x||y` の base64url）と `VAPID_PRIVATE_KEY`（`d`）を標準出力に表示。
 - `scripts/gen-icons.mjs`: `node:zlib` で単色＋簡単な図形の PNG（192/512/maskable 512/72px）を生成して `public/icons/` に書き出す（外部ツール不要）。
 
+### 8.6 デモ版（`public/demo.html`）[v1.3 追加]
+
+Supabase の SQL を実行する前でも UI を試せるよう、ログインなし・サーバーなしで動くデモ版を用意する（Claude の artifact として公開する想定）。
+
+- **アダプタ方式**: `js/app.js` の `startApp()` に、本番は `main.js` が Supabase 用の `auth`・`repo` と `/api/scan` の `scanner` を、デモは `js/demo/demo-main.js` が次を渡す。画面（views）・lib は本番と共通で、本番 `index.html` の挙動は変えない。
+  - `js/demo/local-repo.js`: `api/repo.js` と同じ関数をブラウザ内で実装（`localStorage`、使えない・例外時はメモリ。キー接頭辞 `spm-demo:`）。0001_init.sql の制約（店舗名・商品の同一性の一意制約、価格の種別と期間、通常価格の upsert、セールの重複スキップ）、`save_prices`（全件成功か全件ロールバック）、`merge_products` を同じ結果になるよう再現する。エラーは `RestError` と同じ `code`・`userMessage` を持つ。
+  - `js/demo/fake-auth.js`: 常にログイン済みのデモユーザー（家族「デモ家族」の owner）。通信しない。
+  - `js/demo/sample-data.js`: 初回起動時の投入データ（店舗 3・商品 10。量り売り精肉、サイズ違いの牛乳、開催中・開催予定のセール、別名を含む。日付は起動日からの相対）。S11 の「デモデータをリセット」で再投入する。
+  - `js/demo/sample-scanner.js`: 画像読み取りは artifact の Claude 呼び出し機能（`window.claude ? await window.claude.use("sample") : null`、`(await sample.limits()).images` が true のときだけ）で行う。`sample.json(prompt, { images: [blob], modelTier: "quick" })` に本番と同じシステム指示・ユーザー指示（`lib/scan-prompt.js`）と 5.4 のスキーマの説明を渡し、返った JSON を本番と同じ `parseScanResult` で検証する。`not_granted` は読み取り機能を隠し、`rate_limited` は再試行させない。使えない場合は「デモでは読み取り不可」と表示し、サンプルの読み取り結果（Gemini 形式の固定 JSON を `parseScanResult` に通したもの）で S09 を試せる。artifact ではカメラを直接起動できないため「写真を選ぶ」だけを出す。
+- artifact の制約への対応: Service Worker を登録しない、外部への通信をしない（`fetch` は呼ばない）、`alert/confirm/prompt` を使わない（`<dialog>` の自前ダイアログ）、パスは相対（`css/app.css`, `js/demo/demo-main.js`）。画面上部に「デモ版：データはこの端末だけに保存されます」を表示する。
+- 公開に必要なファイルは `node scripts/demo-files.mjs` で一覧でき、`--out <dir>` で `demo.html` を `index.html` としてコピーできる。
+- 本番サイトでは `netlify.toml` のリダイレクトで `/demo.html`・`/demo` をトップへ転送する（家族が誤ってデモを開かないため。`js/demo/` は配信されても通信しないので無害）。
+- 自動確認: `tests/demo-local-repo.test.mjs`（localStorage モックで CRUD・save_prices・merge・比較が P1 と同じ結果、sample scanner の呼び出し方とエラー処理）、`tests/demo-static.test.mjs`（上の制約の静的検査）。ブラウザでの確認は `scripts/demo-screenshots.mjs`（Playwright を環境から読み込む。依存には加えない）。
+
 ---
 
 ## 9. 認証クライアント詳細（`public/js/api/auth.js`）
@@ -1968,6 +1982,7 @@ Functions から共有ロジックは相対パスで import する（例: `impor
 | P2 | `tests/scan-handler.test.mjs` | netlify/lib/scan-handler.mjs | fetch モックで: GET で 405、トークンなし 401、/auth/v1/user 401→401、非所属 403、日次上限 429 で Gemini を呼ばず scan_logs も記録しない、正常系 200 と scan_logs 記録・`usage.count` が今回分を含む、Gemini 失敗でも scan_logs に ok=false が記録される、Gemini 429 PerDay → `GEMINI_QUOTA_EXHAUSTED`、scan_logs の件数クエリの日時が太平洋時間 0 時（Z 形式）、3,500,001 文字で 400、レスポンスに API キー・トークンが含まれない |
 | P2 | `tests/scan-review.test.mjs` | lib/scan-review.js | 名前＋内容量一致の自動選択、サイズ違いは自動選択しない、内容量なし＋同名 1 件の `size_unverified`、別名一致と `alias_key` 学習、パック値札（312g 468円 → 150円/100g・メモ「312g 468円」・量り売りを外すとパック価格＋312g の新商品）、量り売りの不一致エラー、価格なしは既定で登録しない、既存セールの更新/別に追加、payload の source [v1.3] |
 | P2 | `tests/scan-client.test.mjs` | api/functions.js, validate.js, storage.js | `/api/scan` の呼び出し（JWT・401 時の 1 回更新・エラー → `ScanError`・通信エラー/タイムアウト）、`validateScanRequest`、保存ラッパのフォールバック [v1.3] |
+| デモ | `tests/demo-local-repo.test.mjs`, `tests/demo-static.test.mjs` | js/demo/*, scripts/demo-files.mjs | 8.6 節 [v1.3] |
 | P3 | `tests/sale.test.mjs` | lib/sale.js, lib/heartbeat.js | `saleStatus` 境界（開始日・終了日当日は active）、`isNotifiable`、`unseenCount`（自分の登録は除外）、`buildSaleDigest`（並び順、量り売りの `円/100g` 表記、`ほか n件`、3000 バイト制限、0 件）、`heartbeatStatus`（48 時間境界、ok=false、行なし） |
 | P3 | `tests/webpush.test.mjs` | netlify/lib/webpush.mjs, b64url.mjs | **RFC 8291 付録 A テストベクタと完全一致**、ランダム鍵での暗号化が復号可能（テスト内で受信側処理を WebCrypto で実装して往復確認）、VAPID JWT のヘッダ/クレーム/exp、公開鍵で `crypto.subtle.verify` が true、404/410 で `gone: true` |
 | P3 | `tests/push-test-handler.test.mjs` | netlify/lib/push-test-handler.mjs | 購読 0 件で `results: []`、本人分のみを GET する（ユーザー JWT で問い合わせる）、410 の購読を DELETE、FCM 以外の endpoint は送信しない（レビュー L-16） |

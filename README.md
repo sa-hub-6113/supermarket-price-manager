@@ -118,6 +118,24 @@ Netlify のクレジット: 読み取り 1 回あたり Function が十数秒動
 
 管理者（owner）が アプリの 設定 > 家族管理 でメールアドレスを追加する。追加された人はログイン画面から自分のメールでログインし、表示名を入れて参加する。
 
+## デモ版（ログインなし・サーバーなし）
+
+`public/demo.html` は、Supabase や Netlify を設定する前でも画面を試せるデモ版です（設計書 8.6）。
+
+- ログイン不要。家族「デモ家族」の管理者としてログインしている扱いで、初回にサンプルデータ（店舗 3・商品 10・セール・量り売りの精肉）が入ります。
+- データはこのブラウザ（localStorage）だけに保存されます。設定 > 「デモデータをリセット」で最初の状態に戻せます。
+- 画像読み取りは、Claude の artifact で開いたときだけ Claude の読み取り機能を使います（本番の Gemini と同じ指示・同じ検証）。使えないときは「サンプルの読み取り結果で試す」で確認画面を試せます。
+- 本番サイトでは `/demo.html` はトップへ転送されます（`netlify.toml`）。
+
+```sh
+node scripts/demo-files.mjs                    # 公開に必要なファイル（public/ からの相対パス）
+node scripts/demo-files.mjs --out /tmp/demo    # demo.html を index.html としてコピー
+# ブラウザでの確認（Playwright が入っている環境のみ。依存には追加しない）
+PLAYWRIGHT_MODULE=/path/to/node_modules/playwright CHROME=/usr/bin/google-chrome node scripts/demo-screenshots.mjs /tmp/demo-shots
+```
+
+手元で開く場合は `public/` を静的サーバーで配信して `demo.html` を開く（`file://` では ES Modules が読み込めない）。
+
 ## ディレクトリ
 
 ```
@@ -125,6 +143,7 @@ public/            静的配信（index.html, sw.js, manifest, css, icons, js/�
   js/lib/          純粋ロジック（ブラウザと Node 共用。node --test の主対象）
   js/api/          Supabase Auth / PostgREST の薄いクライアント（fetch のみ）
   js/views/        各画面
+  js/demo/         デモ版のアダプタ（ブラウザ内保存の repo・デモ用 auth・Claude で読む scanner）
 netlify/functions  daily-job（Scheduled）、scan（POST /api/scan。P2）
 netlify/lib        Functions 共通処理
 supabase/          マイグレーション・初期データ・RLS 確認スクリプト
