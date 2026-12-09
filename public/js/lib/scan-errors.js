@@ -1,0 +1,54 @@
+// 画像読み取りのエラーコードと利用者向け文言（設計書 4.3）。純粋データ・関数。
+
+export const SCAN_MESSAGES = {
+  INVALID_INPUT: '画像を読み込めませんでした。撮り直してください',
+  UNAUTHENTICATED: '再ログインしてください',
+  NOT_MEMBER: '権限がありません',
+  IMAGE_UNREADABLE: '値札・チラシとして読み取れませんでした',
+  DAILY_LIMIT: '今日の読み取り回数を使い切りました。手入力で登録してください',
+  GEMINI_QUOTA_EXHAUSTED: '今日の読み取り回数を使い切りました。手入力で登録してください',
+  GEMINI_RATE_LIMITED: '混み合っています。1 分ほど待ってから再試行してください',
+  SERVER_MISCONFIG: '設定に問題があります。管理者に連絡してください',
+  GEMINI_UNAVAILABLE: '読み取りサービスが一時的に使えません',
+  GEMINI_BLOCKED: '読み取れませんでした。手入力してください',
+  GEMINI_TRUNCATED: '品目が多すぎます。チラシを分けて撮影してください',
+  PARSE_ERROR: '読み取れませんでした。手入力してください',
+  GEMINI_TIMEOUT: '時間内に読み取れませんでした',
+  UPSTREAM_ERROR: '一時的に処理できません。しばらくしてから再試行してください',
+  NETWORK: '通信できませんでした。電波の良い場所で再試行してください',
+  TOO_LARGE: '画像が大きすぎます。撮り直してください',
+  IMAGE_DECODE: '画像を開けませんでした。別の写真を選んでください',
+  // デモ（Claude の sample 機能）
+  SAMPLE_UNAVAILABLE: 'デモでは画像の読み取りを使えません',
+  SAMPLE_NOT_GRANTED: 'この環境では画像の読み取りが許可されていません',
+  SAMPLE_RATE_LIMITED: '読み取りの回数制限に達しました。しばらく時間をおいてください',
+  SAMPLE_NO_IMAGES: 'この環境では画像を送れないため、読み取りを使えません',
+  SAMPLE_FAILED: '読み取れませんでした。手入力してください',
+  INTERNAL: 'エラーが発生しました',
+};
+
+/** 再試行ボタンを出さず手入力へ誘導するコード */
+export const NO_RETRY_CODES = new Set([
+  'DAILY_LIMIT', 'GEMINI_QUOTA_EXHAUSTED', 'SERVER_MISCONFIG', 'NOT_MEMBER', 'UNAUTHENTICATED',
+  'SAMPLE_UNAVAILABLE', 'SAMPLE_NOT_GRANTED', 'SAMPLE_RATE_LIMITED', 'SAMPLE_NO_IMAGES',
+]);
+
+/** 回数を使い切った扱いにするコード（残り 0 として保存し、リセットまで [読み取る] を無効化） */
+export const EXHAUSTED_CODES = new Set(['DAILY_LIMIT', 'GEMINI_QUOTA_EXHAUSTED']);
+
+export class ScanError extends Error {
+  /**
+   * @param {string} code
+   * @param {{message?:string, status?:number, usage?:object|null, retryAfter?:number|null}} [o]
+   */
+  constructor(code, { message, status = 0, usage = null, retryAfter = null } = {}) {
+    super(message || SCAN_MESSAGES[code] || SCAN_MESSAGES.INTERNAL);
+    this.name = 'ScanError';
+    this.code = code;
+    this.status = status;
+    this.usage = usage;
+    this.retryAfter = retryAfter;
+    this.userMessage = this.message;
+    this.retryable = !NO_RETRY_CODES.has(code);
+  }
+}

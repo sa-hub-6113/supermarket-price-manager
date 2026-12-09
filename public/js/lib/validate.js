@@ -306,3 +306,29 @@ export function validateSavePricesPayload(p) {
   });
   return result(errors, { store_id: p.store_id, source, items });
 }
+
+/** /api/scan の画像データ（base64 文字列）の上限（約 2.6MB。設計書 4.4・レビュー L-15） */
+export const MAX_SCAN_DATA_LENGTH = 3_500_000;
+export const SCAN_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/**
+ * POST /api/scan の本文 { mode, image: { mimeType, data } }
+ */
+export function validateScanRequest(body) {
+  const errors = {};
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return result({ body: '不正なデータです' });
+  const mode = body.mode;
+  if (mode !== 'tag' && mode !== 'flyer') errors.mode = '読み取り対象が不正です';
+  const img = body.image;
+  if (!img || typeof img !== 'object') {
+    errors.image = '画像がありません';
+    return result(errors);
+  }
+  if (!SCAN_MIME_TYPES.includes(img.mimeType)) errors.mimeType = '画像の形式が不正です';
+  const data = img.data;
+  if (typeof data !== 'string' || data.length === 0) errors.data = '画像がありません';
+  else if (data.length > MAX_SCAN_DATA_LENGTH) errors.data = '画像が大きすぎます';
+  else if (data.length % 4 !== 0 || !BASE64_RE.test(data)) errors.data = '画像データが不正です';
+  return result(errors, { mode, mimeType: img.mimeType, data });
+}

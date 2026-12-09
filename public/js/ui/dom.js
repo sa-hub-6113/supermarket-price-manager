@@ -4,7 +4,7 @@ const SAFE_ATTRS = new Set([
   'class', 'id', 'type', 'name', 'placeholder', 'required', 'disabled', 'checked', 'selected',
   'min', 'max', 'step', 'inputmode', 'autocomplete', 'maxlength', 'minlength', 'for', 'list',
   'role', 'title', 'open', 'enterkeyhint', 'rows', 'tabindex', 'hidden', 'readonly', 'pattern',
-  'lang', 'datetime',
+  'lang', 'datetime', 'accept', 'capture', 'alt',
 ]);
 const BOOL_PROPS = new Set(['required', 'disabled', 'checked', 'selected', 'open', 'hidden', 'readonly']);
 

@@ -3,7 +3,7 @@
 スーパーごとの商品価格を家族で記録・比較する PWA です。Netlify（静的配信＋Functions）と Supabase（Postgres＋Auth）の無料枠で動きます。ビルド工程も外部 npm 依存もありません。
 
 - 設計書: [docs/design.md](docs/design.md)（v1.2）／ レビュー: [docs/review.md](docs/review.md)
-- 現在のフェーズ: **P1（手入力版）**。ログイン・家族管理、店舗・商品・価格の手入力、店舗間比較・単位価格比較、PWA、毎日のジョブ（heartbeat）
+- 現在のフェーズ: **P2（画像読み取り）**。P1（ログイン・家族管理、店舗・商品・価格の手入力、店舗間比較・単位価格比較、PWA、毎日のジョブ）に、値札・POP の写真からの読み取り（Gemini）→ 確認・修正 → 一括登録を追加
 
 ## 開発
 
@@ -14,9 +14,9 @@ npm run check           # public/ netlify/ scripts/ の JS を node --check
 node scripts/gen-icons.mjs   # アイコン PNG の再生成（生成済みのものをコミット済み）
 ```
 
-## セットアップ（P1）
+## セットアップ
 
-手順の詳細は設計書 12 章にあります。ここでは P1 で必要なものだけを書きます。
+手順の詳細は設計書 12 章にあります。1〜5 が P1、6 が P2 で追加する設定です。
 
 ### 1. Supabase
 
@@ -62,7 +62,7 @@ node scripts/gen-icons.mjs   # アイコン PNG の再生成（生成済みの�
 ```js
 SUPABASE_URL: 'https://<ref>.supabase.co',
 SUPABASE_ANON_KEY: '<publishable キー>',
-FEATURES: [],            // P1 は空
+FEATURES: ['scan'],      // P1 は []、P2 は ['scan']
 ```
 
 ### 4. Netlify
@@ -75,7 +75,7 @@ FEATURES: [],            // P1 は空
 | `SUPABASE_URL` | `https://<ref>.supabase.co` |
 | `SUPABASE_ANON_KEY` | publishable キー |
 | `SUPABASE_SERVICE_ROLE_KEY` | secret キー（daily-job だけが使う） |
-| `FEATURES` | `heartbeat`（P1） |
+| `FEATURES` | `heartbeat`（P1）。P2 からは `heartbeat,scan_cleanup` |
 
 3. 本番デプロイ後、Functions 画面で `daily-job` が Scheduled（毎日 07:00 JST）と表示されることを確認し、「Run now」で手動実行する。SQL Editor で `select * from system_heartbeat;` の `last_run_at` が更新されていれば OK（Supabase の 1 週間非アクティブ停止を防ぐ処理）。
 
@@ -87,7 +87,34 @@ FEATURES: [],            // P1 は空
 - `public/`・`netlify/`・`netlify.toml` に変更がない push（docs・テスト・SQL のみ）はビルドされない。
 - 月に 1 回、Netlify の使用量と `system_heartbeat` を確認する。
 
-### 6. 家族の追加
+### 6. P2（画像読み取り）の追加設定
+
+P2 をデプロイする前に、次の順に設定する（**SQL を先に実行**。順番が逆だと読み取りが「一時的に処理できません」になる）。
+
+1. **Supabase**: SQL Editor で `supabase/migrations/0002_scan.sql` を 1 回だけ実行する（読み取り回数の記録テーブル `scan_logs`）。任意で `supabase/checks/scan_logs_check.sql` の `<…>` を置き換えて実行し、RLS を確認する。
+2. **Gemini API キー**: https://aistudio.google.com/ に Google アカウントでログイン → 「Get API key」→「API キーを作成」。表示されたキーを控える（**`config.js` やリポジトリには絶対に書かない**）。無料枠（Free tier）のままでよい。無料枠では送った画像が Google のサービス改善に使われることがあるため、値札・POP 以外（人の顔・個人情報）を写さない。
+3. **モデル ID の確認**: 既定のモデルは **Gemini 3.5 Flash Lite**（2026-12-09 時点で無料枠 RPM 15・RPD 500）で、アプリの既定値は `gemini-3.5-flash-lite`。API 上の正式なモデル ID は開発環境から確認できなかったため、次の手順で確認する。
+   1. AI Studio の画面右上のモデル選択で「Gemini 3.5 Flash Lite」を選ぶ。
+   2. 「Get code」（`</>`）を開き、コード中の `models/<モデル ID>:generateContent` の `<モデル ID>` を見る。
+   3. それが `gemini-3.5-flash-lite` と**違う場合だけ**、下の `GEMINI_MODEL` にその値を設定する（`models/` は付けない）。
+   4. 「Rate limit」画面でそのモデルの RPD（1 日あたりの回数）を確認しておく。
+4. **Netlify の環境変数**（Site configuration > Environment variables。スコープ Functions、デプロイコンテキスト All。キーは "Contains secret values" をオン）:
+
+| 変数 | 必須 | 値 |
+|---|---|---|
+| `GEMINI_API_KEY` | ○ | 手順 2 のキー |
+| `GEMINI_MODEL` | | 既定 `gemini-3.5-flash-lite`。手順 3 で違っていたときだけ設定 |
+| `SCAN_DAILY_LIMIT` | | 既定 `100`（家族全員の合計・1 日あたり。太平洋時間 0 時＝日本時間 17:00（夏時間中は 16:00）にリセット）。テストでは `2` などに下げて上限の動きを確かめられる |
+| `GEMINI_TIMEOUT_MS` | | 既定 `45000` |
+| `GEMINI_THINKING` | | 既定 `low`（`off` / `low` / 数値） |
+| `FEATURES` | | `heartbeat,scan_cleanup` に変更（毎日のジョブで 30 日より古い `scan_logs` を削除する） |
+
+5. `public/js/config.js` の `FEATURES` は `['scan']`（コミット済み）。これで下部タブに「読取」が出る。
+6. デプロイ後、実際の値札で「読取」→ 読み取り → 確認画面 → 登録まで試す（設計書 10.3 の P2 項目）。キーやモデル ID の誤りは「設定に問題があります」と表示される（キーは画面にもログにも出ない）。
+
+Netlify のクレジット: 読み取り 1 回あたり Function が十数秒動くため、毎日上限（100 回）まで使い切ると読み取りだけで月 約 120 クレジットになる（無料枠 300）。その月は本番デプロイを 11 回以内にする。通常の使い方（月 150 回程度）なら約 6 クレジット。
+
+### 7. 家族の追加
 
 管理者（owner）が アプリの 設定 > 家族管理 でメールアドレスを追加する。追加された人はログイン画面から自分のメールでログインし、表示名を入れて参加する。
 
@@ -98,7 +125,7 @@ public/            静的配信（index.html, sw.js, manifest, css, icons, js/�
   js/lib/          純粋ロジック（ブラウザと Node 共用。node --test の主対象）
   js/api/          Supabase Auth / PostgREST の薄いクライアント（fetch のみ）
   js/views/        各画面
-netlify/functions  daily-job（Scheduled）
+netlify/functions  daily-job（Scheduled）、scan（POST /api/scan。P2）
 netlify/lib        Functions 共通処理
 supabase/          マイグレーション・初期データ・RLS 確認スクリプト
 tests/             node --test

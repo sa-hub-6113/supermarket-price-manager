@@ -1,7 +1,7 @@
 # スーパー価格管理アプリ 設計書
 
-- 版: 1.2（2026-12-08）レビュー（docs/review.md）とユーザー決定を反映（段階開発 P1〜P3、量り売り商品、Gemini 日次上限 18 回、flyer_imports 削除ほか。対応一覧は末尾「14. レビュー対応表」）
-- 履歴: 1.1 Android のみ・Gmail SMTP・サイズ別商品・通知/デプロイ運用の確定 ／ 1.0 初版
+- 版: 1.3（2026-12-09）P2 実装に合わせて更新（既定モデル Gemini 3.5 Flash Lite、日次上限 18 → 100 回、Netlify クレジット見積り）
+- 履歴: 1.2（2026-12-08）レビュー（docs/review.md）とユーザー決定を反映（段階開発 P1〜P3、量り売り商品、Gemini 日次上限 18 回、flyer_imports 削除ほか。対応一覧は末尾「14. レビュー対応表」） ／ 1.1 Android のみ・Gmail SMTP・サイズ別商品・通知/デプロイ運用の確定 ／ 1.0 初版
 - 対象読者: レビューエージェント、開発・テストエージェント（本書のみを読んで作業できることを目標とする）
 - 前提: 本書の要件と「13. 確定事項」はすべてユーザー合意済み
 
@@ -291,7 +291,7 @@ flowchart TD
 - [カメラで撮る]（`<input type=file accept="image/*" capture="environment">`）/ [写真を選ぶ]（capture なし）
 - プレビュー（`URL.createObjectURL`、送信後すぐ `revokeObjectURL`）
 - 案内: 「チラシは文字が読める大きさで、半分ずつ撮ると精度が上がります」
-- 「今日の残り（目安）: n 回 / 18 回（17:00 頃リセット）」を表示。値は直近の応答の `usage`（`remaining`, `limit`, `resetsAt`）を `localStorage` に保存したもの。画面表示時に未取得なら表示しない（回数確認のためだけに Function を呼ばない）。リセット時刻は Gemini の日次枠と同じ太平洋時間 0 時（JST 16:00 または 17:00。5.8）
+- 「今日の残り（目安）: n 回 / 100 回（17:00 頃リセット）」を表示。値は直近の応答の `usage`（`remaining`, `limit`, `resetsAt`）を `localStorage` に保存したもの。画面表示時に未取得なら表示しない（回数確認のためだけに Function を呼ばない）。リセット時刻は Gemini の日次枠と同じ太平洋時間 0 時（JST 16:00 または 17:00。5.8）
 - 残り 0 回（`usage.remaining === 0` かつ `resetsAt` 前）の場合は [読み取る] を無効化し、「今日の読み取り回数を使い切りました。手入力で登録してください（17:00 頃から再び使えます）」と [手入力する（S05へ）] を表示
 - [読み取る] → 送信中スピナー（最大 60 秒）
 - 失敗時: エラーメッセージ＋[もう一度] [手入力する（S05へ）]。`DAILY_LIMIT` / `GEMINI_QUOTA_EXHAUSTED` の場合は [もう一度] を出さず手入力へ誘導する
@@ -1327,8 +1327,8 @@ PostgREST の URL は `restUrl(base, table, params)` で組み立てる（`param
     ],
     "warnings": []
   },
-  "usage": { "count": 4, "limit": 18, "remaining": 14, "resetsAt": "2026-12-09T08:00:00.000Z" },
-  "model": "gemini-flash-latest"
+  "usage": { "count": 4, "limit": 100, "remaining": 96, "resetsAt": "2026-12-09T08:00:00.000Z" },
+  "model": "gemini-3.5-flash-lite"
 }
 ```
 - `isPer100g: true` の品目は `priceInclTax` が 100g あたりの価格（量り売り表示）。精肉のパック値札のように重さとパック価格だけが読めた場合は `isPer100g: false`、`packWeightG`・`packPriceInclTax` に値が入り、S09 で量り売りにすると `toPer100` で換算する（7.1）。
@@ -1369,14 +1369,14 @@ PostgREST の URL は `restUrl(base, table, params)` で組み立てる（`param
 - `POST https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`
 - ヘッダ: `x-goog-api-key: ${GEMINI_API_KEY}`, `Content-Type: application/json`（API キーを URL クエリに入れない＝ログ流出防止）
 - 環境変数:
-  - `GEMINI_MODEL`（既定 **`gemini-flash-latest`**＝最新の Flash を指すエイリアス）。v1.1 の既定 `gemini-2.5-flash` は、2025-12 の無料枠縮小（2.5 Flash は約 20 RPD と報じられている）と 2.5 系の廃止予定を踏まえて見直した（レビュー M-1）。エイリアスは指す先が予告付きで変わるため、**P2 リリース時に AI Studio で無料 RPD が最大の Flash / Flash-Lite 系モデル ID を確認し、固定 ID を環境変数に設定する**ことを推奨する（手順は 12.4）。日本語の値札・チラシの読み取り精度は Flash の方が Flash-Lite より高い想定なので、RPD が同程度なら Flash を選ぶ。
+  - `GEMINI_MODEL`（既定 **`gemini-3.5-flash-lite`**＝Gemini 3.5 Flash Lite。2026-12-09 ユーザー決定）。AI Studio で確認した無料枠は Gemini 3.5 Flash Lite / 3.1 Flash Lite が RPM 15・RPD 500、3.8 / 3.6 / 3 Flash が RPM 5・RPD 20 で、RPD が 25 倍ある Flash Lite を既定にした（v1.2 までの既定 `gemini-flash-latest` は RPD 20 の Flash 系を指すため変更）。**API 上の正式なモデル ID 文字列は開発環境（外部ネットワーク不可）から確認できない**ため、既定値は `gemini-3.5-flash-lite` とし、P2 リリース時に AI Studio の「Get code」でモデル ID を確認して、異なれば `GEMINI_MODEL` を設定する（手順は 12.4）。`models/` 接頭辞は付けても外して扱う。英数字・`.`・`-`・`_` 以外を含む値は設定ミスとして `SERVER_MISCONFIG` にする（URL のパスに入るため）。
   - `GEMINI_TIMEOUT_MS`（既定 45000。同期 Function の上限 60 秒以内）
   - `GEMINI_THINKING`（既定 `low`。thinking トークンは出力上限と応答時間を消費するため、既定で抑える。レビュー M-2）。`buildGeminiRequest` が次のように変換する:
     - `off`: `thinkingConfig` を送らない（モデル既定）
     - `low`（既定）: モデル ID が `gemini-2.5-` で始まる → `thinkingConfig: { thinkingBudget: 0 }`、それ以外（`gemini-3-*`、`*-latest` エイリアス等）→ `thinkingConfig: { thinkingLevel: "low" }`
     - 数値: `thinkingConfig: { thinkingBudget: <数値> }`
     - Gemini が 400 を返し、メッセージに `thinking` を含む場合（モデルが当該パラメータ非対応）は、`thinkingConfig` を外して 1 回だけ再試行する（この再試行も RPD を 1 消費しうる）。
-  - `SCAN_DAILY_LIMIT`（既定 **18**。家族合計・太平洋時間の 1 日あたり。AI Studio で確認した RPD より 2 程度少ない値にする。ユーザー決定 M-1）
+  - `SCAN_DAILY_LIMIT`（既定 **100**。家族合計・太平洋時間の 1 日あたり。2026-12-09 ユーザー決定。RPD 500 に対して十分な余裕があり、Netlify のクレジット消費（6.4）も上限いっぱいで約 120 クレジット/月に収まる値。1〜10000 以外・数値以外は既定値）
 
 ### 5.2 リクエスト本文（`buildGeminiRequest({ mode, mimeType, data, today })` が生成）
 
@@ -1493,6 +1493,7 @@ HTTP ステータス対応:
 | 200 | 上記抽出 → パース |
 | 400 | メッセージに `thinking` を含むなら 5.1 の再試行（1 回）。それ以外は 422 `IMAGE_UNREADABLE` |
 | 401/403 | 500 `SERVER_MISCONFIG`（ログに "gemini auth" とだけ出す） |
+| 404 | 500 `SERVER_MISCONFIG`（`GEMINI_MODEL` のモデル ID 誤り。ログに "gemini model not found" とだけ出す。v1.3 で追加） |
 | 429 | 本文の `error.details[].violations[].quotaId`（または `error.message`）に `PerDay` を含めば 429 `GEMINI_QUOTA_EXHAUSTED`、それ以外は 429 `GEMINI_RATE_LIMITED`（`Retry-After` があれば転送）。いずれもリトライしない。判定は純粋関数 `classifyGemini429(body)` |
 | 500/503 | 残り時間が 15 秒以上あれば 1 秒待って 1 回リトライ。だめなら 502 `GEMINI_UNAVAILABLE` |
 | タイムアウト | 504 `GEMINI_TIMEOUT`（`AbortSignal.timeout(GEMINI_TIMEOUT_MS)`） |
@@ -1530,9 +1531,9 @@ RPD の消費: 1 回の読み取りで Gemini を呼ぶのは原則 1 回だが�
 ### 5.8 無料枠に関する注意（設計上の扱い）
 
 - Gemini API 無料枠は送信内容が Google のサービス改善に利用されうる。送るのは値札・チラシの画像のみで、人物・個人情報が写らないよう S08 に注意書きを出す。
-- 無料枠の 1 日あたりリクエスト上限（RPD）に達すると 429 になる。アプリ側でも `SCAN_DAILY_LIMIT`（既定 18。家族合計）で抑止し、超過時は手入力（S05）へ誘導する。
+- 無料枠の 1 日あたりリクエスト上限（RPD）に達すると 429 になる。アプリ側でも `SCAN_DAILY_LIMIT`（既定 100。家族合計）で抑止し、超過時は手入力（S05）へ誘導する。
 - **リセット時刻のずれへの対処**: Gemini の RPD は太平洋時間 0 時（JST 17:00、夏時間中は 16:00）にリセットされる。アプリの集計期間も `quotaWindow()` で同じ境界にそろえる（4.4）。表示上の「残り回数」は目安とし、Google 側の 429（`GEMINI_QUOTA_EXHAUSTED`）を受けた場合は S08 に保存する `usage.remaining` を 0、`resetsAt` を次の太平洋時間 0 時にして、その時刻まで [読み取る] を無効化する。
-- 18 回の目安: 値札は 1 枚 1 回、チラシは半分ずつ撮ると 1 枚 2 回なので、「チラシ 3 枚＋値札 10 枚程度/日」が上限の目安。家族にこの目安を S08 の案内文で示す。
+- 100 回の目安: 値札は 1 枚 1 回（P3 のチラシは半分ずつ撮ると 1 枚 2 回）。家族数人の通常の利用では使い切らない想定で、S08 には「家族全員で 1 日の回数に上限がある」ことと残り回数の目安だけを示す。
 
 ---
 
@@ -1583,14 +1584,14 @@ RPD の消費: 1 回の読み取りで Gemini を呼ぶのは原則 1 回だが�
 | 項目 | 前提 | GB 秒 / 件数 | クレジット/月 |
 |---|---|---|---|
 | daily-job | 30 回 × 約 4 秒 × 1GB | 120 GB 秒 = 0.033 GB 時 | 約 0.3 |
-| scan | 想定 150 回 × 約 15 秒（Gemini 待ちも課金対象）。上限いっぱい（18 回 × 30 日 = 540 回）でも約 22.5 | 2,250 GB 秒 = 0.63 GB 時 | 約 6.3（最大 22.5） |
+| scan | 想定 150 回 × 約 15 秒（Gemini 待ちも課金対象）。上限いっぱい（100 回 × 30 日 = 3,000 回 × 約 15 秒 = 45,000 GB 秒 = 12.5 GB 時）では約 120〜125 | 2,250 GB 秒 = 0.63 GB 時 | 約 6.3（最大 約 120〜125） |
 | push-test | 20 回 × 2 秒 | 40 GB 秒 | 約 0.1 |
 | Web リクエスト | 4 人 × 1 日 5 回起動 × 約 25 ファイル × 30 日 ≒ 1.5 万＋API | 約 2 万件 | 約 4 |
 | 帯域 | 304 応答主体、最大 0.2GB | | 約 4 |
-| **小計（デプロイ以外）** | | | **約 15（最大でも約 31）** |
+| **小計（デプロイ以外）** | | | **約 15（scan を上限いっぱいに使う月は約 135）** |
 | 本番デプロイ | 15 × N 回 | | **N=12 で 180** |
 
-→ **支配的なのは本番デプロイ**。デプロイ以外は 20 クレジット未満なので、本番デプロイを月 18 回以内（推奨 12 回以内）に抑えれば収まる。運用策:
+→ **通常は本番デプロイが支配的**。デプロイ以外は 20 クレジット未満なので、本番デプロイを月 18 回以内（推奨 12 回以内）に抑えれば収まる。ただし画像読み取りを毎日上限（100 回）まで使い切る月は scan だけで約 120 クレジットになるため、本番デプロイは月 11 回以内（(300 − 135) ÷ 15）にする。上限いっぱいの利用が続く場合は `SCAN_DAILY_LIMIT` を下げる。運用策:
   - `netlify.toml` の `[build] ignore` で `public/`・`netlify/`・`netlify.toml` に変更がない push（docs やテスト、SQL のみの変更）はビルドをスキップする。
   - 開発中は `main` 以外のブランチに push し（ブランチデプロイ/Deploy Preview はデプロイクレジット 0。ただし Function 実行の計算は消費）、リリース時だけ `main` にマージする（13章 確定事項5）。
   - クレジットを使い切ると月末まで（Free プランではアカウント内の全サイトが）止まる。このとき daily-job も止まるため、**7 日後に Supabase も停止しうる**（レビュー L-17）。Netlify の使用量画面を月 1 回確認し、あわせて S11 の稼働状況（`system_heartbeat`）を見る。P3 以降は S03 の警告バナーでも気づける。
@@ -1856,7 +1857,7 @@ super-price-app/
 | `js/api/auth.js` | 9.1 節の認証クライアント |
 | `js/api/rest.js` | PostgREST 汎用クライアント: `rest(table, { method, params, body, prefer, signal })`。URL は `lib/rest-url.js` の `buildRestUrl(base, table, params)` で組み立てる（`URLSearchParams` で必ずエンコード。手で文字列連結しない。レビュー M-4）。`apikey` と `Authorization: Bearer <access_token>` を付与、401 時は 1 回だけトークン更新して再試行、エラーは `rest-errors.js` で利用者向け文言に変換。`fetchAll(table, params)` は `limit/offset` で 1000 件ずつ全件取得（Supabase の既定最大行数 1000 対策）。**`params.order` の末尾に必ず `id` を付ける**（付いていなければ `fetchAll` が `,id` を追加する。ページ境界での欠落・重複防止。レビュー M-6） |
 | `js/api/repo.js` | ドメイン単位の関数（`listStores`, `saveStore`, `listProducts`, `listPrices(today)`, `savePrices(payload)`, `updatePrice`, `deletePrice`, `mergeProducts`, `joinFamily`, `getHeartbeat`, `markSalesSeen`, `registerPush`, …）。PostgREST のテーブル名・パラメータはここに集約 |
-| `js/api/functions.js` | `/api/scan`、`/api/push-test` の呼び出し（JWT 付与、タイムアウト 70 秒） |
+| `js/api/functions.js` | `/api/scan`、`/api/push-test` の呼び出し（JWT 付与、タイムアウト 70 秒）。P2 は `createServerScanner()` が scanner アダプタ（`status()`, `scan({ mode, image })` → `{ result, usage, model }`、失敗は `ScanError`）を返す |
 | `js/views/*.js` | 各画面。`export function render(container, params, ctx)` が cleanup 関数を返す。ロジックは lib を呼ぶだけにする |
 | `js/lib/date.js` | `todayJst(now)`, `jstMidnightIso(now)`（**UTC の `Z` 形式**で返す。例 `2026-12-07T15:00:00.000Z`）, `isIsoDate`, `addDays`, `diffDays`, `inferYear`, `formatMd`（`12/12(金)`） |
 | `js/lib/rest-url.js` | `buildRestUrl(base, table, params)`（`URLSearchParams` でエンコード）、`withIdOrder(order)`（末尾に `id` を補う） |
@@ -1872,7 +1873,12 @@ super-price-app/
 | `js/lib/scan-parse.js` | 5.6 節 [P2] |
 | `js/lib/auth-session.js` | `parseAuthHash(hash)`, `decodeJwtPayload(token)`（base64url をデコードして `sub`, `email`, `exp` を得る。署名検証はしない。表示・キャッシュ用。レビュー L-11）, `sessionFromHash(parsed, nowSec)`（`user: {id: sub, email}` を JWT から作る）, `sessionFromTokenResponse(json, nowSec)`, `needsRefresh(session, nowSec, marginSec=60)` |
 | `js/lib/rest-errors.js` | PostgREST/Postgres エラー → 文言（`23505`→「既に登録されています」（products の一意制約なら「同じ名前・内容量の商品が既にあります」）, `23514`/`22023`/`22P02`/`23502`→「入力内容を確認してください」, `23503`→「他の家族のデータか、削除済みのデータです」, `42501`→「権限がありません」, `P0002`→「対象が見つかりません」, `P0001`→「処理できませんでした」, `PGRST301`/401→「再ログインしてください」）、`parseContentRangeTotal(header)` |
-| `js/lib/image-size.js` | `fitWithin(w, h, maxLong)` [P2] |
+| `js/lib/image-size.js` | `fitWithin(w, h, maxLong)`、縮小ループ `shrinkToLimit({ width, height, mode, encode })`（canvas の JPEG 変換は `image.js` から `encode` として注入し、ループ部分を `node --test` で検証する） [P2] |
+| `js/lib/scan-prompt.js` | 5.3 のプロンプトと 5.4 のスキーマ（`SYSTEM_PROMPT`, `buildUserPrompt`, `RESPONSE_SCHEMA`）。Functions とデモ版で共用 [P2（v1.3 で追加）] |
+| `js/lib/scan-errors.js` | 4.3 のエラーコード → 利用者向け文言、`ScanError`（`code`, `usage`, `retryable`） [P2（v1.3）] |
+| `js/lib/scan-review.js` | S09 のロジック: 読み取り結果 → 確認用品目（`toReviewItems`。7.3 の照合・自動選択、パック値札の 100g 単価換算を既定 ON）、`setPer100`、`findSaleConflict`、`buildSavePlan`（品目ごとの検証、既存セール更新の PATCH と save_prices の payload への振り分け）、`summarizeSave` [P2（v1.3）] |
+| `js/app.js` | 起動処理の本体 `startApp({ config, auth, repo, scanner, onMember, demo })`。`main.js` は本番のアダプタ（Supabase の auth・repo、`/api/scan` の scanner、SW 登録）を渡すだけ。デモ版（8.6）は同じ `startApp` を別のアダプタで起動する [v1.3] |
+| `js/storage.js` | localStorage / sessionStorage の安全なラッパ（接頭辞付きキー、使えない・例外時はメモリ）。S08 の `scan.usage`、S09 の `scan.review` に使う [v1.3] |
 | `js/lib/format.js` | `formatYen`, `formatPrice(price, product)`（量り売りは `63円/100g`）, `formatDateTimeJst`, `truncate` |
 
 `lib/` の制約: `window`/`document`/`fetch`/`localStorage`/`Buffer`/`process` を参照しない。Node 22 とブラウザ両方で動く構文・API のみ。
@@ -1960,6 +1966,8 @@ Functions から共有ロジックは相対パスで import する（例: `impor
 | P2 | `tests/image-size.test.mjs` | lib/image-size.js | 縦長・横長・小さい画像は拡大しない |
 | P2 | `tests/gemini.test.mjs` | netlify/lib/gemini.mjs | リクエスト本文（モデル名が env 反映、API キーがヘッダにのみ存在、`maxOutputTokens` 16384、**既定で thinking 抑制パラメータが入る**: 2.5 系は `thinkingBudget: 0`、それ以外は `thinkingLevel: "low"`、`GEMINI_THINKING=off` で送らない。レビュー M-2）、`extractGeminiText` の各 finishReason、`classifyGemini429`（PerDay → QUOTA_EXHAUSTED、それ以外 → RATE_LIMITED）、5xx の 1 回リトライ、thinking 非対応 400 の 1 回再試行、タイムアウト（fetch モック） |
 | P2 | `tests/scan-handler.test.mjs` | netlify/lib/scan-handler.mjs | fetch モックで: GET で 405、トークンなし 401、/auth/v1/user 401→401、非所属 403、日次上限 429 で Gemini を呼ばず scan_logs も記録しない、正常系 200 と scan_logs 記録・`usage.count` が今回分を含む、Gemini 失敗でも scan_logs に ok=false が記録される、Gemini 429 PerDay → `GEMINI_QUOTA_EXHAUSTED`、scan_logs の件数クエリの日時が太平洋時間 0 時（Z 形式）、3,500,001 文字で 400、レスポンスに API キー・トークンが含まれない |
+| P2 | `tests/scan-review.test.mjs` | lib/scan-review.js | 名前＋内容量一致の自動選択、サイズ違いは自動選択しない、内容量なし＋同名 1 件の `size_unverified`、別名一致と `alias_key` 学習、パック値札（312g 468円 → 150円/100g・メモ「312g 468円」・量り売りを外すとパック価格＋312g の新商品）、量り売りの不一致エラー、価格なしは既定で登録しない、既存セールの更新/別に追加、payload の source [v1.3] |
+| P2 | `tests/scan-client.test.mjs` | api/functions.js, validate.js, storage.js | `/api/scan` の呼び出し（JWT・401 時の 1 回更新・エラー → `ScanError`・通信エラー/タイムアウト）、`validateScanRequest`、保存ラッパのフォールバック [v1.3] |
 | P3 | `tests/sale.test.mjs` | lib/sale.js, lib/heartbeat.js | `saleStatus` 境界（開始日・終了日当日は active）、`isNotifiable`、`unseenCount`（自分の登録は除外）、`buildSaleDigest`（並び順、量り売りの `円/100g` 表記、`ほか n件`、3000 バイト制限、0 件）、`heartbeatStatus`（48 時間境界、ok=false、行なし） |
 | P3 | `tests/webpush.test.mjs` | netlify/lib/webpush.mjs, b64url.mjs | **RFC 8291 付録 A テストベクタと完全一致**、ランダム鍵での暗号化が復号可能（テスト内で受信側処理を WebCrypto で実装して往復確認）、VAPID JWT のヘッダ/クレーム/exp、公開鍵で `crypto.subtle.verify` が true、404/410 で `gone: true` |
 | P3 | `tests/push-test-handler.test.mjs` | netlify/lib/push-test-handler.mjs | 購読 0 件で `results: []`、本人分のみを GET する（ユーザー JWT で問い合わせる）、410 の購読を DELETE、FCM 以外の endpoint は送信しない（レビュー L-16） |
@@ -2075,7 +2083,7 @@ P3:
 - 監査列・`family_id`・`push_notified_at` はトリガでクライアントからの改ざんを無効化。
 
 ### 11.4 その他
-- `/api/scan` は家族合計の日次上限（既定 18 回）で Gemini 無料枠の枯渇・濫用を抑止。リクエストの画像データ上限は 3,500,000 文字（約 2.6MB）。
+- `/api/scan` は家族合計の日次上限（既定 100 回）で Gemini 無料枠の枯渇・濫用を抑止。リクエストの画像データ上限は 3,500,000 文字（約 2.6MB）。
 - `/api/push-test` はクライアント側の 30 秒クールダウンのみ（家族内利用で、悪用されても自分の Function クレジットを消費するだけのため）。
 - Functions は CORS を許可しない。Cookie を使わない（Bearer ヘッダ）ため CSRF の対象外。
 - 画像は Function のメモリ上でのみ扱い、ログ・DB・ストレージに保存しない。
@@ -2143,18 +2151,18 @@ node scripts/gen-vapid.mjs
 | `SUPABASE_SERVICE_ROLE_KEY` | ○ | P1 | secret（service_role）キー。daily-job のみ使用 |
 | `FEATURES` | | P1 | daily-job の処理。P1 `heartbeat`、P2 `heartbeat,scan_cleanup`、P3 は未設定（既定 `heartbeat,scan_cleanup,sale_notify`） |
 | `GEMINI_API_KEY` | ○ | P2 | Google AI Studio で発行 |
-| `GEMINI_MODEL` | | P2 | 既定 `gemini-flash-latest`。下の手順で確認した固定 ID を推奨 |
+| `GEMINI_MODEL` | | P2 | 既定 `gemini-3.5-flash-lite`。下の手順で AI Studio の「Get code」に出るモデル ID を確認し、違えば設定する |
 | `GEMINI_TIMEOUT_MS` | | P2 | 既定 `45000` |
 | `GEMINI_THINKING` | | P2 | 既定 `low`（`off` / `low` / 数値。5.1） |
-| `SCAN_DAILY_LIMIT` | | P2 | 既定 `18`（家族合計・太平洋時間の 1 日あたり）。**AI Studio で確認した RPD より 2 程度少ない値**にする |
+| `SCAN_DAILY_LIMIT` | | P2 | 既定 `100`（家族合計・太平洋時間の 1 日あたり）。RPD（Flash Lite は 500）より十分少なく、Netlify クレジット（6.4）にも収まる値 |
 | `VAPID_PUBLIC_KEY` | ○ | P3 | 12.2 |
 | `VAPID_PRIVATE_KEY` | ○ | P3 | 12.2 |
 | `VAPID_SUBJECT` | ○ | P3 | `mailto:<連絡先>` |
 
    **Gemini のモデルと上限の確認手順（P2 リリース時、およびモデル変更時）**（レビュー M-1）:
    1. Google AI Studio にログインし、API キーのプロジェクトの「Rate limit」（使用量とレート制限）画面を開く。
-   2. 無料枠（Free tier）で使えるモデルのうち、Flash / Flash-Lite 系で **RPD（1 日あたりリクエスト数）** が最大のものを選ぶ（同程度なら読み取り精度の高い Flash）。モデル ID（例 `gemini-…-flash`）を `GEMINI_MODEL` に設定する。
-   3. そのモデルの RPD から 2 を引いた値を `SCAN_DAILY_LIMIT` に設定する（RPD が 20 なら 18）。RPD が 20 を大きく上回るモデルがあれば上げてよい。
+   2. 既定は Gemini 3.5 Flash Lite（2026-12-09 時点で無料枠 RPM 15・RPD 500）。AI Studio でこのモデルを選んで「Get code」を開き、コード中の `models/<モデル ID>:generateContent` の `<モデル ID>` を確認する。`gemini-3.5-flash-lite` と異なる場合は、その値を `GEMINI_MODEL` に設定する（`models/` は付けなくてよい）。
+   3. `SCAN_DAILY_LIMIT` は既定 100 のままでよい（RPD より十分少ない）。モデルを RPD の小さいものに変える場合は、その RPD より 2 程度少ない値にする（RPD 20 なら 18）。
    4. Gemini の非推奨（deprecations）ページで、選んだモデルの廃止予定日を確認し、メモしておく（廃止前に 1〜3 をやり直す）。
    5. 実画像（値札 1 枚・チラシ 1 枚）で S08 から読み取れることを確認する。
 
@@ -2174,7 +2182,7 @@ node scripts/gen-vapid.mjs
 
 ## 13. 確定事項（ユーザー回答済み）
 
-> 2026-12-09 追加決定: AI Studio で無料枠を確認（Gemini 3.5 Flash Lite / 3.1 Flash Lite: RPM 15・RPD 500、3.8/3.6/3 Flash: RPM 5・RPD 20）。P2 の既定モデルは Gemini 3.5 Flash Lite（API の正式モデル ID は P2 実装時に ListModels で確認）、`SCAN_DAILY_LIMIT` の既定は 18 → **100** に変更（ユーザー承認）。本文中の「18 回」は P2 実装時に 100 に読み替えて更新する。
+> 2026-12-09 追加決定: AI Studio で無料枠を確認（Gemini 3.5 Flash Lite / 3.1 Flash Lite: RPM 15・RPD 500、3.8/3.6/3 Flash: RPM 5・RPD 20）。P2 の既定モデルは Gemini 3.5 Flash Lite（API の正式モデル ID は P2 実装時に ListModels で確認）、`SCAN_DAILY_LIMIT` の既定は 18 → **100** に変更（ユーザー承認）。本文中の「18 回」は v1.3（P2 実装時）に 100 へ更新済み。
 
 
 1. **対象端末は Android（Chrome）のみ**。iOS・Safari 向けの対応は行わない。PWA は Android Chrome 前提（インストールは推奨だが必須ではなく、ブラウザタブでも Web Push を受信できる）。ログインはマジックリンクのみ（OTP コード入力なし）。
@@ -2182,7 +2190,7 @@ node scripts/gen-vapid.mjs
 3. **商品はサイズごとに別商品**（例: 牛乳 1L と牛乳 500ml は別商品）。内容量・単位は商品マスタ（`products.quantity`, `products.unit`）に持つ。単位価格は同一商品の店舗間比較に加え、異なる商品同士（他サイズ・同カテゴリ）の比較にも使う（S13）。画像読み取りでの既存商品への紐づけは「名前の正規化キー＋内容量」で判定する（7章）。精肉などの量り売り商品は「量り売り（100g単価）」フラグ付きの内容量なし商品とし、価格は 100g あたりで記録・比較する（v1.2 で追加の決定）。
 4. **セール通知は毎朝 07:00（JST）に 1 回**、当日開催中で未通知のセールを 1 通にまとめ、登録者本人を含む家族全員へ送る（6章）。
 5. **デプロイ運用は dev ブランチデプロイ中心**で、リリース時のみ `main` にマージする。`netlify.toml` の `ignore` 設定で公開物に変更がない push のビルドを省く（12.5）。
-6. **Gemini 画像読み取りは家族合計で 1 日 18 回程度を既定上限**とする（`SCAN_DAILY_LIMIT`、環境変数で変更可）。上限超過時は手入力へ誘導する。集計の区切りは Gemini の無料枠と同じ太平洋時間 0 時（JST 17:00、夏時間中 16:00）（4.4・5.8）。既定モデルは `gemini-flash-latest` とし、P2 リリース時に AI Studio で確認した固定 ID に差し替える（12.4）。
+6. **Gemini 画像読み取りは家族合計で 1 日 100 回を既定上限**とする（`SCAN_DAILY_LIMIT`、環境変数で変更可。2026-12-09 に 18 回から変更）。上限超過時は手入力へ誘導する。集計の区切りは Gemini の無料枠と同じ太平洋時間 0 時（JST 17:00、夏時間中 16:00）（4.4・5.8）。既定モデルは Gemini 3.5 Flash Lite（`GEMINI_MODEL` 既定 `gemini-3.5-flash-lite`。P2 リリース時に AI Studio の「Get code」でモデル ID を確認する。12.4）。
 7. **段階開発**: P1 = 手入力 CRUD・価格比較・ログイン/家族管理・PWA、P2 = 画像読み取り（値札・POP）、P3 = セール通知（チラシ取込・アプリ内表示・毎朝 7 時の Push・停止監視）。各フェーズで動くものをリリースする（0.1）。
 
 ---
@@ -2193,7 +2201,7 @@ node scripts/gen-vapid.mjs
 
 | ID | 指摘（要約） | 対応 | 反映箇所・理由 |
 |---|---|---|---|
-| M-1 | Gemini 無料枠の RPD と `SCAN_DAILY_LIMIT=50` が不整合、リセット時刻のずれ | 採用（ユーザー決定） | 既定上限を家族合計 18 回に変更（13章 6）。集計期間を太平洋時間 0 時にそろえる `quotaWindow`（4.4）。残り回数は「目安」表示、上限超過・`GEMINI_QUOTA_EXHAUSTED` 時は手入力へ誘導（S08）。既定モデルを `gemini-flash-latest` に変更し、P2 リリース時に AI Studio で固定 ID と RPD を確認する手順を追加（5.1, 12.4）。リトライ・再試行の RPD 消費を注記（5.5） |
+| M-1 | Gemini 無料枠の RPD と `SCAN_DAILY_LIMIT=50` が不整合、リセット時刻のずれ | 採用（ユーザー決定） | 既定上限を家族合計 18 回に変更（13章 6。2026-12-09 のユーザー決定で 100 回・Gemini 3.5 Flash Lite に再変更）。集計期間を太平洋時間 0 時にそろえる `quotaWindow`（4.4）。残り回数は「目安」表示、上限超過・`GEMINI_QUOTA_EXHAUSTED` 時は手入力へ誘導（S08）。既定モデルを `gemini-flash-latest` に変更し、P2 リリース時に AI Studio で固定 ID と RPD を確認する手順を追加（5.1, 12.4）。リトライ・再試行の RPD 消費を注記（5.5） |
 | M-2 | thinking トークンで出力が途中切れ | 採用（変更） | 環境変数を `GEMINI_THINKING`（既定 `low`）に変更し、2.5 系は `thinkingBudget: 0`、それ以外は `thinkingLevel: "low"` を既定で送る。非対応 400 のときは 1 回だけ外して再試行。`maxOutputTokens` 16384。テスト追加（5.1, 5.2, 10.1） |
 | M-3 | S12 の参加済み判定ができない／メール変更に弱い | 採用 | `family_members.email` を追加し `join_family` で保存、除外トリガを email 照合に変更、S12 で参加済み表示、Secure email change を有効のままにする手順（3.3, 2.4 S12, 11.3, 12.1） |
 | M-4 | クエリ中の `+09:00` が壊れる | 採用 | 日時は常に UTC `Z` 形式、URL は `buildRestUrl`（`URLSearchParams`）で必ずエンコード、`jstMidnightIso` の仕様とテスト、endpoint のエンコード（0 章方針 8, 4.2, 6.6, 8.2, 10.1） |

@@ -1,11 +1,15 @@
 // Scheduled Function daily-job の本体（設計書 4.6）
-// P1: heartbeat のみ（Supabase 無料枠の非アクティブ停止を防ぐ DB 書き込み）。
-// P2 の scan_cleanup、P3 の sale_notify はこのファイルに処理を追加する（FEATURES で切替）。
+// P1: heartbeat（Supabase 無料枠の非アクティブ停止を防ぐ DB 書き込み）
+// P2: scan_cleanup（30 日より古い scan_logs を削除）
+// P3 の sale_notify はこのファイルに処理を追加する（FEATURES で切替）。
 import { adminRest } from './supabase.mjs';
 import { normalizeSupabaseUrl, parseFeatures } from './env.mjs';
 
 /** このフェーズで実装済みの処理（順に実行する） */
-export const IMPLEMENTED_FEATURES = ['heartbeat'];
+export const IMPLEMENTED_FEATURES = ['heartbeat', 'scan_cleanup'];
+
+/** scan_logs の保持日数 */
+export const SCAN_LOG_RETENTION_DAYS = 30;
 
 function errCode(e) {
   if (e?.name === 'TimeoutError' || e?.name === 'AbortError') return 'TIMEOUT';
@@ -50,12 +54,30 @@ export function createDailyJobHandler(deps) {
       }
     }
 
-    // [P2] scan_cleanup / [P3] sale_notify はここに追加する。
+    // [P3] sale_notify はここ（heartbeat と掃除の間）に追加する。
+
+    // 7. [P2] 後片付け: 30 日より古い scan_logs を削除（日時は UTC の Z 形式）
+    let scanLogsDeleted = null;
+    if (features.includes('scan_cleanup')) {
+      try {
+        const before = new Date(started.getTime() - SCAN_LOG_RETENTION_DAYS * 24 * 3600 * 1000).toISOString();
+        const r = await rest('scan_logs', {
+          method: 'DELETE',
+          params: { created_at: `lt.${before}`, select: 'id' },
+          prefer: 'return=representation',
+        });
+        if (!r.ok) errors.push(`scan_cleanup:HTTP_${r.status}`);
+        else scanLogsDeleted = Array.isArray(r.data) ? r.data.length : 0;
+      } catch (e) {
+        errors.push(`scan_cleanup:${errCode(e)}`);
+      }
+    }
 
     const summary = {
       ok: errors.length === 0,
       features,
       skipped,
+      scanLogsDeleted,
       ms: deps.now().getTime() - started.getTime(),
       error: errors.length ? errors.join(';') : null,
     };

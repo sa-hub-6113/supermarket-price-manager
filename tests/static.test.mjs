@@ -110,6 +110,22 @@ test('P1 の公開物・設定ファイルがそろっている', () => {
   assert.ok(!/addEventListener\(\s*['"]fetch/.test(read(join(root, 'public', 'sw.js'))));
 });
 
+test('P2 の公開物・Functions・SQL がそろっている', () => {
+  for (const p of [
+    'supabase/migrations/0002_scan.sql', 'netlify/functions/scan.mjs', 'netlify/lib/gemini.mjs', 'netlify/lib/scan-handler.mjs',
+    'public/js/lib/scan-parse.js', 'public/js/lib/quota.js', 'public/js/lib/image-size.js', 'public/js/image.js',
+    'public/js/api/functions.js', 'public/js/views/scan.js', 'public/js/views/scan-review.js',
+  ]) assert.ok(existsSync(join(root, p)), p);
+  assert.match(read(join(root, 'netlify', 'functions', 'scan.mjs')), /config\s*=\s*\{\s*path:\s*'\/api\/scan'\s*\}/);
+  const cfg = read(join(root, 'public', 'js', 'config.js'));
+  assert.match(cfg, /FEATURES:\s*\['scan'\]/);
+  // Gemini の API キーはクライアントに置かない（Functions の環境変数のみ）
+  for (const f of publicJs) assert.ok(!/x-goog-api-key|generativelanguage/.test(code(f)), rel(f));
+  const sql = read(join(root, 'supabase', 'migrations', '0002_scan.sql'));
+  assert.ok(sql.includes('enable row level security'));
+  assert.ok(!/create policy[^;]*for (delete|update)/i.test(sql), 'scan_logs は削除・更新不可');
+});
+
 test('package.json に依存がない', () => {
   const pkg = JSON.parse(read(join(root, 'package.json')));
   assert.equal(pkg.type, 'module');

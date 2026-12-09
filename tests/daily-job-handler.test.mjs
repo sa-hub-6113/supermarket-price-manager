@@ -6,8 +6,11 @@ import { createMockFetch, createLog } from './helpers/mock-fetch.mjs';
 const NOW = new Date('2026-12-07T22:00:00.000Z'); // 07:00 JST
 const baseEnv = { SUPABASE_URL: 'https://p.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_x', FEATURES: 'heartbeat' };
 
-function okFetch(status = 204) {
-  return createMockFetch([{ method: 'PATCH', url: /\/rest\/v1\/system_heartbeat/, respond: () => ({ status }) }]);
+function okFetch(status = 204, deleted = []) {
+  return createMockFetch([
+    { method: 'PATCH', url: /\/rest\/v1\/system_heartbeat/, respond: () => ({ status }) },
+    { method: 'DELETE', url: /\/rest\/v1\/scan_logs/, respond: () => ({ status: 200, body: deleted }) },
+  ]);
 }
 
 function run(env, fetch, log = createLog()) {
@@ -67,10 +70,10 @@ test('VAPID・Gemini 等の env が無くても heartbeat は実行される（M
   const { body } = await run({ SUPABASE_URL: 'https://p.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'eyJabc.def.ghi' }, f);
   assert.equal(f.calls[0].json.last_run_at !== undefined, true);
   assert.equal(f.calls[0].headers.authorization, 'Bearer eyJabc.def.ghi'); // 旧形式キー
-  // FEATURES 未設定 = 既定（P3 完成時の全処理）。P1 未実装の処理は skipped として ok を落とさない
+  // FEATURES 未設定 = 既定（P3 完成時の全処理）。未実装（P3）の処理は skipped として ok を落とさない
   assert.equal(body.ok, true);
-  assert.deepEqual(body.features, ['heartbeat']);
-  assert.deepEqual(body.skipped, ['scan_cleanup', 'sale_notify']);
+  assert.deepEqual(body.features, ['heartbeat', 'scan_cleanup']);
+  assert.deepEqual(body.skipped, ['sale_notify']);
 });
 
 test('SUPABASE_URL / SERVICE_ROLE_KEY が無ければ SERVER_MISCONFIG で終了（何も呼ばない）', async () => {
@@ -87,11 +90,43 @@ test('SUPABASE_URL / SERVICE_ROLE_KEY が無ければ SERVER_MISCONFIG で終了
 
 test('FEATURES による処理の切替（heartbeat を外すと heartbeat しない）', async () => {
   const f = okFetch();
-  const { body } = await run({ ...baseEnv, FEATURES: 'scan_cleanup' }, f);
+  const { body } = await run({ ...baseEnv, FEATURES: 'sale_notify' }, f);
   assert.deepEqual(body.features, []);
-  assert.deepEqual(body.skipped, ['scan_cleanup']);
+  assert.deepEqual(body.skipped, ['sale_notify']);
   assert.equal(f.calls.length, 1); // last_result のみ
   assert.ok(f.calls[0].json.last_result);
+});
+
+test('[P2] scan_cleanup: 30 日より前の scan_logs を Z 形式の日時で削除し、件数を記録', async () => {
+  const f = okFetch(204, [{ id: 'a' }, { id: 'b' }]);
+  const { body } = await run({ ...baseEnv, FEATURES: 'heartbeat,scan_cleanup' }, f);
+  assert.deepEqual(f.calls.map((c) => c.method), ['PATCH', 'DELETE', 'PATCH']); // heartbeat → 掃除 → last_result
+  const del = new URL(f.calls[1].url);
+  assert.equal(del.pathname, '/rest/v1/scan_logs');
+  assert.match(del.searchParams.get('created_at'), /^lt\.2026-11-07T22:00:00\.\d{3}Z$/);
+  assert.ok(f.calls[1].url.includes('created_at=lt.2026-11-07T22%3A00%3A00.'));
+  assert.equal(body.ok, true);
+  assert.equal(body.scanLogsDeleted, 2);
+  assert.equal(f.calls[2].json.last_result.scanLogsDeleted, 2);
+});
+
+test('[P2] scan_cleanup が失敗しても heartbeat は済んでおり、error に記録される', async () => {
+  const f = createMockFetch([
+    { method: 'PATCH', url: /system_heartbeat/, respond: () => ({ status: 204 }) },
+    { method: 'DELETE', url: /scan_logs/, respond: () => ({ status: 500, body: '{}' }) },
+  ]);
+  const { body } = await run({ ...baseEnv, FEATURES: 'heartbeat,scan_cleanup' }, f);
+  assert.equal(f.calls[0].json.last_run_at !== undefined, true);
+  assert.equal(body.ok, false);
+  assert.equal(body.error, 'scan_cleanup:HTTP_500');
+  assert.equal(body.scanLogsDeleted, null);
+});
+
+test('[P2] FEATURES=heartbeat（P1 の設定のまま）なら掃除しない', async () => {
+  const f = okFetch();
+  const { body } = await run(baseEnv, f);
+  assert.ok(!f.calls.some((c) => c.method === 'DELETE'));
+  assert.equal(body.scanLogsDeleted, null);
 });
 
 test('ログにキーを出さない', async () => {
