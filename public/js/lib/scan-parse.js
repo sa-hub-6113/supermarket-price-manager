@@ -4,6 +4,7 @@
 import { parseYen, toInclTax } from './tax.js';
 import { normalizeUnit, toBaseQuantity } from './units.js';
 import { isIsoDate, inferYear, diffDays } from './date.js';
+import { salvageJson, dedupeScanItems } from './flyer.js';
 
 export const MAX_ITEMS = 200;
 export const MAX_DATE_DISTANCE_DAYS = 200;
@@ -169,17 +170,36 @@ function parseItem(raw, { mode, today, period }) {
   };
 }
 
+/** 出力が途中で切れたときの警告（4.4・P3） */
+export function truncatedWarning(n) {
+  return `出力が長すぎて途中で切れたため、読み取れた ${n}件だけを表示しています。残りはチラシを半分ずつ撮って読み取るか、手入力してください`;
+}
+
+/** 値札・POP モードでチラシが読まれたときの案内（P3） */
+export const FLYER_IN_TAG_WARNING = 'チラシの画像のようです。チラシは「チラシ」を選んで（上下半分ずつ）読み取ると、品目が多くても読み取れ、期間もまとめて設定できます';
+
 /**
  * @param {string} text モデルの出力テキスト（JSON）
- * @param {{mode:'tag'|'flyer', today:string}} opts
- * @returns {{ok:true, result:object} | {ok:false, code:'PARSE_ERROR'|'IMAGE_UNREADABLE'}}
+ * @param {{mode:'tag'|'flyer', today:string, truncated?:boolean}} opts
+ *   truncated: モデルが出力上限で止まった（Gemini の finishReason=MAX_TOKENS、デモの sample の truncated）
+ * @returns {{ok:true, result:object} | {ok:false, code:'PARSE_ERROR'|'IMAGE_UNREADABLE'|'GEMINI_TRUNCATED'|'FLYER_IN_TAG_MODE'}}
  */
-export function parseScanResult(text, { mode, today }) {
+export function parseScanResult(text, { mode, today, truncated = false }) {
   let root;
+  let cut = Boolean(truncated);
   try {
     root = JSON.parse(stripFences(text));
   } catch {
-    return { ok: false, code: 'PARSE_ERROR' };
+    // 途中で切れた JSON: 最後まで書かれた品目だけを救済する（P3）
+    const s = salvageJson(text);
+    if (s.root && Array.isArray(s.root.items) && s.root.items.length > 0) {
+      root = s.root;
+      cut = true;
+    } else if (s.root && mode === 'tag' && s.root.image_kind === 'flyer') {
+      return { ok: false, code: 'FLYER_IN_TAG_MODE' };
+    } else {
+      return { ok: false, code: truncated ? 'GEMINI_TRUNCATED' : 'PARSE_ERROR' };
+    }
   }
   if (!root || typeof root !== 'object' || Array.isArray(root) || !Array.isArray(root.items)) {
     return { ok: false, code: 'PARSE_ERROR' };
@@ -198,12 +218,22 @@ export function parseScanResult(text, { mode, today }) {
     warnings.push(`品目が多いため先頭の${MAX_ITEMS}件だけを読み取りました`);
     rawItems = rawItems.slice(0, MAX_ITEMS);
   }
-  const items = [];
+  let items = [];
   for (const r of rawItems) {
     const it = parseItem(r, { mode, today, period });
     if (it) items.push(it);
   }
   if (imageKind === 'other' && items.length === 0) return { ok: false, code: 'IMAGE_UNREADABLE' };
+  if (items.length === 0 && mode === 'tag' && imageKind === 'flyer') return { ok: false, code: 'FLYER_IN_TAG_MODE' };
+  if (items.length === 0 && cut) return { ok: false, code: 'GEMINI_TRUNCATED' };
+  // 同じ品目の繰り返し（チラシ・出力が切れたとき）をまとめる
+  if (mode === 'flyer' || cut) {
+    const d = dedupeScanItems(items);
+    if (d.merged) warnings.push(`同じ品目が重複していたため ${d.merged}件をまとめました`);
+    items = d.items;
+  }
+  if (cut) warnings.unshift(truncatedWarning(items.length));
+  if (mode === 'tag' && imageKind === 'flyer') warnings.push(FLYER_IN_TAG_WARNING);
   return {
     ok: true,
     result: {
@@ -212,6 +242,7 @@ export function parseScanResult(text, { mode, today }) {
       period,
       items,
       warnings,
+      truncated: cut,
     },
   };
 }

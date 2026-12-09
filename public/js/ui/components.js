@@ -62,7 +62,7 @@ export function renderTabBar(el, tabs, activePath) {
     return h('a', { href: t.href, class: `tab${active ? ' active' : ''}`, 'aria-current': active ? 'page' : null },
       h('span', { class: 'tab-icon', 'aria-hidden': 'true' }, t.icon),
       h('span', { class: 'tab-label' }, t.label),
-      t.badge ? h('span', { class: 'tab-badge' }, String(t.badge)) : null);
+      t.badge ? h('span', { class: 'tab-badge', 'aria-label': `新着 ${t.badge}件` }, t.badge > 99 ? '99+' : String(t.badge)) : null);
   }));
 }
 

@@ -1,5 +1,6 @@
 // 画像読み取りのプロンプトと出力 JSON スキーマ（設計書 5.3・5.4）。純粋データ。
 // 本番（netlify/lib/gemini.mjs）とデモ（js/demo/sample-scanner.js）で共用し、同じ JSON を返させる。
+import { MAX_FLYER_ITEMS_PER_IMAGE } from './flyer.js';
 
 export const SCAN_MODES = ['tag', 'flyer'];
 
@@ -42,12 +43,25 @@ export function buildUserPrompt(mode, today) {
 - confidence: その商品の読み取りの確からしさ（0〜1）。
 - period_start, period_end: チラシ全体の掲載期間。わからなければ null。値札・POP では null。
 - store_name: 画像に店名が書かれていれば。なければ null。
-- image_kind: 値札・POP なら "price_tag"、チラシなら "flyer"、どちらでもなければ "other"（items は空配列）。`;
+- image_kind: 値札・POP なら "price_tag"、チラシなら "flyer"、どちらでもなければ "other"（items は空配列）。
+- 出力を短くするため、値が null の項目はキーごと省略してよい。ただし name, is_sale, confidence は必ず出力する。
+- 同じ商品を繰り返し出力しない。
+${MODE_RULES[mode] ?? MODE_RULES.tag}`;
 }
+
+/** モードごとの追加ルール（P3: 出力が長くなりすぎないよう品目数を制限する） */
+export const TAG_MAX_ITEMS = 20;
+const MODE_RULES = {
+  tag: `- 値札・POP の写真にチラシ全体が写っている場合は image_kind を "flyer" にし、items は読み取れたものを最大 ${TAG_MAX_ITEMS} 品目までにする。`,
+  flyer: `- チラシは品目が多いため、items は最大 ${MAX_FLYER_ITEMS_PER_IMAGE} 品目までにする（それ以上ある場合は、文字がはっきり読めるものを優先する）。
+- period_start, period_end, store_name は items より先に出力する。`,
+};
 
 /** Gemini の responseSchema（OpenAPI サブセット） */
 export const RESPONSE_SCHEMA = {
   type: 'OBJECT',
+  // 出力が途中で切れても期間・店名が残るよう、items を最後に出させる（Gemini は既定でキーをアルファベット順に出す）
+  propertyOrdering: ['image_kind', 'store_name', 'period_start', 'period_end', 'items'],
   properties: {
     image_kind: { type: 'STRING', enum: ['price_tag', 'flyer', 'other'] },
     store_name: { type: 'STRING', nullable: true },
@@ -80,6 +94,12 @@ export const RESPONSE_SCHEMA = {
   },
   required: ['image_kind', 'items'],
 };
+
+/** propertyOrdering を外したスキーマ（モデルが未対応で 400 を返したときの再試行用） */
+export function schemaWithoutOrdering() {
+  const { propertyOrdering, ...rest } = RESPONSE_SCHEMA;
+  return rest;
+}
 
 /**
  * スキーマ指定の機能がないモデル（デモの Claude 等）向けに、プロンプト末尾へ付ける出力形式の説明

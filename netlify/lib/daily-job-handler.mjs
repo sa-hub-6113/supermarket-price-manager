@@ -1,13 +1,19 @@
 // Scheduled Function daily-job の本体（設計書 4.6）
 // P1: heartbeat（Supabase 無料枠の非アクティブ停止を防ぐ DB 書き込み）
 // P2: scan_cleanup（30 日より古い scan_logs を削除）
-// P3 の sale_notify はこのファイルに処理を追加する（FEATURES で切替）。
+// P3: sale_notify（当日開催中で未通知のセールを家族ごとに 1 通にまとめて Web Push。sale-notify.mjs）
+// 実行する処理は FEATURES（既定 heartbeat,scan_cleanup,sale_notify）で切り替える。
 import { adminRest } from './supabase.mjs';
+import { runSaleNotify } from './sale-notify.mjs';
 import { normalizeSupabaseUrl, parseFeatures } from './env.mjs';
 import { parseContentRangeTotal } from '../../public/js/lib/rest-errors.js';
 
 /** このフェーズで実装済みの処理（順に実行する） */
-export const IMPLEMENTED_FEATURES = ['heartbeat', 'scan_cleanup'];
+export const IMPLEMENTED_FEATURES = ['heartbeat', 'sale_notify', 'scan_cleanup'];
+
+/** 全体の時間予算（Scheduled Function の上限 30 秒）。通知の送信はこの手前で打ち切る */
+export const JOB_BUDGET_MS = 25_000;
+export const NOTIFY_DEADLINE_MS = 20_000;
 
 /** scan_logs の保持日数 */
 export const SCAN_LOG_RETENTION_DAYS = 30;
@@ -55,7 +61,18 @@ export function createDailyJobHandler(deps) {
       }
     }
 
-    // [P3] sale_notify はここ（heartbeat と掃除の間）に追加する。
+    // 3〜6. [P3] セール通知（VAPID 等の不備は heartbeat の後でここだけが失敗する）
+    let notify = null;
+    if (features.includes('sale_notify')) {
+      try {
+        notify = await runSaleNotify({
+          rest, env: deps.env, fetch: deps.fetch, now: deps.now, deadline: started.getTime() + NOTIFY_DEADLINE_MS, log,
+        });
+        if (notify.error) errors.push(`sale_notify:${notify.error}`);
+      } catch (e) {
+        errors.push(`sale_notify:${errCode(e)}`);
+      }
+    }
 
     // 7. [P2] 後片付け: 30 日より古い scan_logs を削除（日時は UTC の Z 形式）
     let scanLogsDeleted = null;
@@ -78,6 +95,11 @@ export function createDailyJobHandler(deps) {
       ok: errors.length === 0,
       features,
       skipped,
+      claimed: notify?.claimed ?? null,
+      families: notify?.families ?? null,
+      sent: notify?.sent ?? null,
+      gone: notify?.gone ?? null,
+      failed: notify?.failed ?? null,
       scanLogsDeleted,
       ms: deps.now().getTime() - started.getTime(),
       error: errors.length ? errors.join(';') : null,

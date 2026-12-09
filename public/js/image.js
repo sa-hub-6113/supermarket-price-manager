@@ -25,7 +25,7 @@ function makeCanvas(w, h) {
 /**
  * @param {Blob} file
  * @param {'tag'|'flyer'} mode
- * @returns {Promise<{blob:Blob, mimeType:'image/jpeg', width:number, height:number}>}
+ * @returns {Promise<{blob:Blob, mimeType:'image/jpeg', width:number, height:number, sourceWidth:number, sourceHeight:number}>}
  */
 export async function prepareImage(file, mode = 'tag') {
   const bmp = await decode(file);
@@ -40,7 +40,7 @@ export async function prepareImage(file, mode = 'tag') {
     });
     const r = await shrinkToLimit({ width: bmp.width, height: bmp.height, mode, encode });
     if (!r.ok) throw new ScanError('TOO_LARGE');
-    return { blob: r.blob, mimeType: 'image/jpeg', width: r.width, height: r.height };
+    return { blob: r.blob, mimeType: 'image/jpeg', width: r.width, height: r.height, sourceWidth: bmp.width, sourceHeight: bmp.height };
   } finally {
     bmp.close?.();
   }

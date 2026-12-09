@@ -243,3 +243,26 @@ textarea.input { min-height: 4em; }
 
 /* --- デモ版 --- */
 .demo-banner { margin: 2px 0 0; font-size: 0.75rem; font-weight: 400; opacity: 0.9; }
+
+/* --- セール・通知・稼働状況（P3） --- */
+.badge.new { background: #1565c0; color: #fff; margin-left: 0; }
+.banners { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.banners:empty { display: none; }
+.banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: var(--tap);
+  padding: 8px 12px; border-radius: var(--radius); text-decoration: none; font-weight: 700;
+}
+.banner.sale { background: #ffebee; color: var(--c-sale); border: 1px solid #f8bbd0; }
+.banner.danger { background: var(--c-danger); color: #fff; }
+.sale-row.unseen { background: #f3f8ff; }
+.sale-price { color: var(--c-sale); font-size: 1.1rem; }
+.sale-note { color: var(--c-text); }
+.heartbeat-card.alert { border-color: var(--c-danger); border-width: 2px; }
+.notify-card h2, .heartbeat-card h2 { margin-top: 0; }
+.push-status { font-weight: 600; }
+.push-actions { justify-content: flex-start; }
+.flyer-draft { border-color: var(--c-primary); border-width: 2px; }
+.flyer-period { border-top: 1px dashed var(--c-border); margin-top: 8px; padding-top: 4px; }
+.flyer-period .actions { justify-content: flex-start; }
+.select-all { justify-content: flex-start; }
+.sale-dates { margin: 6px 0; }

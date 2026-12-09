@@ -118,7 +118,7 @@ test('P2 の公開物・Functions・SQL がそろっている', () => {
   ]) assert.ok(existsSync(join(root, p)), p);
   assert.match(read(join(root, 'netlify', 'functions', 'scan.mjs')), /config\s*=\s*\{\s*path:\s*'\/api\/scan'\s*\}/);
   const cfg = read(join(root, 'public', 'js', 'config.js'));
-  assert.match(cfg, /FEATURES:\s*\['scan'\]/);
+  assert.match(cfg, /FEATURES:\s*\[[^\]]*'scan'/);
   // Gemini の API キーはクライアントに置かない（Functions の環境変数のみ）
   for (const f of publicJs) assert.ok(!/x-goog-api-key|generativelanguage/.test(code(f)), rel(f));
   const sql = read(join(root, 'supabase', 'migrations', '0002_scan.sql'));
@@ -144,4 +144,49 @@ test('ビューの href は #/ 始まりの内部リンクのみ', () => {
       assert.ok(m[2].startsWith('#/'), `${rel(f)}: ${m[2]}`);
     }
   }
+});
+
+test('P3 の公開物・Functions・SQL・スクリプトがそろっている', () => {
+  for (const p of [
+    'supabase/migrations/0003_push.sql', 'supabase/checks/push_check.sql', 'netlify/functions/push-test.mjs',
+    'netlify/lib/webpush.mjs', 'netlify/lib/b64url.mjs', 'netlify/lib/push-test-handler.mjs', 'netlify/lib/sale-notify.mjs',
+    'public/js/lib/sale.js', 'public/js/lib/heartbeat.js', 'public/js/lib/flyer.js', 'public/js/lib/push-sub.js', 'public/js/lib/b64url.js',
+    'public/js/views/sales.js', 'scripts/gen-vapid.mjs', 'public/icons/badge-72.png',
+  ]) assert.ok(existsSync(join(root, p)), p);
+  assert.match(read(join(root, 'netlify', 'functions', 'push-test.mjs')), /config\s*=\s*\{\s*path:\s*'\/api\/push-test'\s*\}/);
+  const cfg = read(join(root, 'public', 'js', 'config.js'));
+  assert.match(cfg, /FEATURES:\s*\['scan',\s*'flyer',\s*'sales'\]/);
+  assert.match(cfg, /APP_VERSION:\s*'1\.2\.0-p3'/);
+  // VAPID の秘密鍵・サーバーの Push 実装をクライアントに置かない
+  for (const f of publicJs) assert.ok(!/VAPID_PRIVATE|vapid t=/.test(code(f)), rel(f));
+});
+
+test('0003_push.sql: RLS・最小権限（購読は select/delete のみ、登録は RPC）・FCM 限定・heartbeat は閲覧のみ', () => {
+  const sql = read(join(root, 'supabase', 'migrations', '0003_push.sql'));
+  assert.match(sql, /alter table public\.push_subscriptions enable row level security/);
+  assert.match(sql, /check \(endpoint ~ '\^https:\/\/fcm\\\.googleapis\\\.com\/'/);
+  assert.match(sql, /grant select, delete on public\.push_subscriptions to authenticated/);
+  assert.ok(!/grant[^;]*(insert|update)[^;]*push_subscriptions/i.test(sql), '購読への insert/update 権限を与えない');
+  assert.ok(!/grant[^;]*(insert|update|delete)[^;]*system_heartbeat/i.test(sql), 'heartbeat は閲覧のみ');
+  assert.match(sql, /grant select\s+on public\.system_heartbeat\s+to authenticated/);
+  assert.match(sql, /create policy push_subscriptions_select[^;]*using \(user_id = \(select auth\.uid\(\)\)\)/);
+  assert.match(sql, /create policy push_subscriptions_delete[^;]*using \(user_id = \(select auth\.uid\(\)\)\)/);
+  assert.match(sql, /revoke all on function public\.register_push_subscription\(text, text, text, text\) from anon, public/);
+  assert.match(sql, /security definer set search_path = ''/);
+  assert.match(sql, /delete from public\.push_subscriptions ps\s+using public\.family_members fm/); // 招待削除で購読も削除
+  for (const g of sql.match(/^\s*grant [^;]*;/gim) || []) assert.ok(!/\banon\b|\bpublic\s*;/.test(g), `anon に権限を与えない: ${g}`);
+});
+
+test('sw.js: push / notificationclick を持ち、fetch ハンドラ・キャッシュは持たない', () => {
+  const sw = read(join(root, 'public', 'sw.js'));
+  assert.match(sw, /addEventListener\('push'/);
+  assert.match(sw, /addEventListener\('notificationclick'/);
+  assert.match(sw, /event\.waitUntil\(self\.registration\.showNotification/);
+  assert.ok(!/addEventListener\(\s*['"]fetch/.test(sw));
+  assert.ok(!/caches\./.test(sw));
+});
+
+test('daily-job: sale_notify は heartbeat の後・掃除の前に実行する', async () => {
+  const { IMPLEMENTED_FEATURES } = await import('../netlify/lib/daily-job-handler.mjs');
+  assert.deepEqual(IMPLEMENTED_FEATURES, ['heartbeat', 'sale_notify', 'scan_cleanup']);
 });

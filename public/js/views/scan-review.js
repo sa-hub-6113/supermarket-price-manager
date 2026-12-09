@@ -1,4 +1,4 @@
-// S09 読み取り結果確認・修正（P2。チラシ期間は mode=flyer のときだけ表示＝P3 で公開）
+// S09 読み取り結果確認・修正（P2。P3: チラシは複数枚の結果をまとめて表示し、店舗とチラシ期間を一括で指定・修正できる）
 import { h, replace } from '../ui/dom.js';
 import { pageHeader, unitSelect, emptyState, withBusy, showError, toast } from '../ui/components.js';
 import { displayName } from '../lib/normalize.js';
@@ -8,8 +8,9 @@ import { formatPrice, formatYen } from '../lib/format.js';
 import { parseIntInput } from '../lib/validate.js';
 import {
   toReviewItems, matchReviewItem, applyAutoLink, setPer100, itemFlags, findSaleConflict,
-  buildSavePlan, executeSavePlan, summarizeSave, candidateLabel, packMemo, FLAG_LABELS,
+  buildSavePlan, executeSavePlan, summarizeSave, candidateLabel, packMemo, FLAG_LABELS, applyPeriod, needsPeriod,
 } from '../lib/scan-review.js';
+import { MAX_FLYER_PARTS } from '../lib/flyer.js';
 import { REVIEW_KEY } from './scan.js';
 
 const NEW = '__new__';
@@ -35,8 +36,9 @@ export function render(container, params, ctx) {
   }
 
   const mode = review.mode === 'flyer' ? 'flyer' : 'tag';
+  if (mode === 'flyer' && !review.period) review.period = { start: review.result.period?.start ?? null, end: review.result.period?.end ?? null };
   if (!Array.isArray(review.items)) {
-    review.items = toReviewItems(review.result, { mode, products: state.data.products, aliases: state.data.aliases });
+    review.items = toReviewItems(review.result, { mode, products: state.data.products, aliases: state.data.aliases, period: review.period ?? undefined });
   }
   let items = review.items;
   const errorsByKey = new Map();
@@ -60,12 +62,62 @@ export function render(container, params, ctx) {
   const hint = review.result.storeNameHint;
   const warnings = review.result.warnings || [];
 
+  // [P3] チラシ: チラシ期間（全品目の既定）を一括で指定・修正する
+  let periodBox = null;
+  const periodError = h('div', { class: 'field-error', role: 'alert' });
+  if (mode === 'flyer') {
+    const pStart = h('input', { type: 'date', class: 'input', id: 'review-period-start', value: review.period.start ?? '', 'aria-label': 'チラシ期間の開始日' });
+    const pEnd = h('input', { type: 'date', class: 'input', id: 'review-period-end', value: review.period.end ?? '', 'aria-label': 'チラシ期間の終了日' });
+    const onPeriod = () => {
+      review.period = { start: pStart.value || null, end: pEnd.value || null };
+      items = applyPeriod(items, review.period);
+      replace(periodError);
+      persist();
+      for (const it of items) refreshCard(it.key);
+    };
+    pStart.addEventListener('change', onPeriod);
+    pEnd.addEventListener('change', onPeriod);
+    const applyAll = h('button', {
+      type: 'button', class: 'btn secondary small',
+      onClick: () => {
+        items = applyPeriod(items, review.period, { force: true });
+        persist();
+        for (const it of items) refreshCard(it.key);
+        toast('全品目の期間をチラシ期間にしました');
+      },
+    }, '全品目に適用');
+    const parts = Number(review.result.parts) || 1;
+    periodBox = h('div', { class: 'flyer-period' },
+      h('div', { class: 'field' },
+        h('label', { for: 'review-period-start' }, 'チラシ期間（全品目の既定）'),
+        h('div', { class: 'inline' }, pStart, h('span', null, '〜'), pEnd),
+        h('div', { class: 'field-hint' }, '変更すると、期間を個別に変えていない品目にまとめて反映します。'),
+        periodError),
+      h('div', { class: 'actions' }, applyAll),
+      h('p', { class: 'muted' }, `${parts}枚の写真から読み取りました。`),
+      parts < MAX_FLYER_PARTS
+        ? h('a', { class: 'btn secondary small', href: '#/scan?mode=flyer' }, '写真を追加で読み取る（残り半分など）')
+        : null);
+  }
+
   const head = h('div', { class: 'card' },
-    h('div', { class: 'field' }, h('label', { for: 'review-store' }, '店舗'), storeSel, storeError),
+    h('div', { class: 'field' }, h('label', { for: 'review-store' }, mode === 'flyer' ? '店舗（全品目）' : '店舗'), storeSel, storeError),
     hint ? h('p', { class: 'muted' }, `画像の店名: ${hint}`) : null,
+    periodBox,
     review.source === 'sample' ? h('p', { class: 'flag' }, 'サンプルの読み取り結果です（画像は読み取っていません）') : null,
     warnings.map((w) => h('p', { class: 'flag' }, w)),
-    h('p', { class: 'muted' }, `${items.length}件を読み取りました。内容を確認・修正してから登録してください。`));
+    h('p', { class: 'muted' }, `${items.length}件を読み取りました。内容を確認・修正してから登録してください。`),
+    items.length > 1
+      ? h('div', { class: 'actions select-all' },
+        h('button', { type: 'button', class: 'btn small secondary', onClick: () => setAll(true) }, 'すべて登録する'),
+        h('button', { type: 'button', class: 'btn small secondary', onClick: () => setAll(false) }, 'すべて外す'))
+      : null);
+
+  function setAll(on) {
+    items = items.map((it) => ({ ...it, include: on }));
+    persist();
+    for (const it of items) refreshCard(it.key);
+  }
 
   // ---------- 品目カード ----------
   const cards = new Map();
@@ -153,12 +205,14 @@ export function render(container, params, ctx) {
     const start = h('input', { type: 'date', class: 'input', value: it.saleStart ?? '', 'aria-label': 'セール開始日' });
     const end = h('input', { type: 'date', class: 'input', value: it.saleEnd ?? '', 'aria-label': 'セール終了日' });
     const onDates = () => {
-      update(key, { saleStart: start.value || null, saleEnd: end.value || null });
+      update(key, { saleStart: start.value || null, saleEnd: end.value || null, periodLinked: false });
       refreshCard(key);
     };
     start.addEventListener('change', onDates);
     end.addEventListener('change', onDates);
-    const saleRow = h('div', { class: 'inline', hidden: it.kind !== 'sale' }, start, h('span', null, '〜'), end);
+    const saleRow = h('div', { class: 'sale-dates', hidden: it.kind !== 'sale' },
+      mode === 'flyer' ? h('div', { class: 'muted small-text' }, it.periodLinked ? '期間: チラシ期間と同じ' : '期間: この品目だけの期間') : null,
+      h('div', { class: 'inline' }, start, h('span', null, '〜'), end));
 
     const cond = h('input', { type: 'text', class: 'input', maxlength: 100, value: it.conditions ?? '', placeholder: '条件（例: お一人様2点限り）', 'aria-label': '条件' });
     cond.addEventListener('change', () => update(key, { conditions: cond.value.trim() || null }));
@@ -257,6 +311,13 @@ export function render(container, params, ctx) {
 
   saveBtn.addEventListener('click', () => withBusy(saveBtn, async () => {
     replace(storeError);
+    replace(periodError);
+    if (mode === 'flyer' && needsPeriod(items, review.period)) {
+      replace(periodError, 'チラシ期間を入力してください（読み取れなかったため空になっています）');
+      toast('チラシ期間を入力してください', 'error');
+      periodError.scrollIntoView?.({ block: 'center' });
+      return;
+    }
     const plan = buildSavePlan(items, {
       storeId: storeSel.value, mode, products: state.data.products, prices: state.data.prices, today,
     });

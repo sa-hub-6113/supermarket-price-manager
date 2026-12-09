@@ -7,16 +7,18 @@ import { createStore } from './storage.js';
 import { renderTabBar, toast, confirmDialog, choiceDialog, spinner } from './ui/components.js';
 import { replace } from './ui/dom.js';
 import { todayJst } from './lib/date.js';
+import { unseenCount } from './lib/sale.js';
 
 const RELOAD_AFTER_MS = 5 * 60 * 1000;
 
 /**
- * @param {{config:object, auth:object, repo:object, scanner?:object|null,
+ * @param {{config:object, auth:object, repo:object, scanner?:object|null, push?:object|null,
  *          onMember?:()=>void, demo?:object|null, storagePrefix?:string}} o
+ *   push: 通知の操作（本番は push.js の createPushClient。デモは null＝「デモ版では通知は試せません」）
  */
-export function startApp({ config, auth, repo, scanner = null, onMember = null, demo = null, storagePrefix = 'spa.' }) {
-  const state = createState(repo);
+export function startApp({ config, auth, repo, scanner = null, push = null, onMember = null, demo = null, storagePrefix = 'spa.' }) {
   const features = new Set(config.FEATURES || []);
+  const state = createState(repo, { heartbeat: features.has('sales') });
 
   const ctx = {
     config,
@@ -24,6 +26,7 @@ export function startApp({ config, auth, repo, scanner = null, onMember = null, 
     repo,
     state,
     scanner,
+    push,
     demo,
     storage: createStore('local', { prefix: storagePrefix }),
     session: createStore('session', { prefix: storagePrefix }),
@@ -38,6 +41,17 @@ export function startApp({ config, auth, repo, scanner = null, onMember = null, 
       if (location.hash === hash) router.refresh();
       else location.hash = hash;
     },
+    /** 未読判定の基準（自分の last_seen_sales_at と user id。P3） */
+    salesSeen() {
+      const me = auth.getSession()?.user?.id ?? null;
+      const m = state.data.members.find((x) => x.user_id === me);
+      return { lastSeenAt: m?.last_seen_sales_at ?? null, myUserId: me };
+    },
+    /** 未読のセール件数（タブのバッジ・S03 のバナー。P3） */
+    unseenSales() {
+      if (!features.has('sales')) return 0;
+      return unseenCount(state.data.prices, { ...ctx.salesSeen(), today: ctx.today() });
+    },
     /** 所属情報を取り直す（join 後など） */
     async refreshMembership() {
       const s = auth.getSession();
@@ -46,9 +60,10 @@ export function startApp({ config, auth, repo, scanner = null, onMember = null, 
     },
   };
 
-  // タブ: 商品 / ＋登録 / 読取（P2）/ 設定（セールは P3 で追加）
+  // タブ: 商品 / セール（P3。未読バッジ）/ ＋登録 / 読取（P2）/ 設定
   const TABS = [
     { href: '#/products', label: '商品', icon: '☰', match: (p) => p === '/products' || p.startsWith('/products/') || p === '/compare' },
+    features.has('sales') ? { href: '#/sales', label: 'セール', icon: '%', match: (p) => p === '/sales', badge: () => ctx.unseenSales() } : null,
     { href: '#/prices/new', label: '＋登録', icon: '＋', match: (p) => p.startsWith('/prices') },
     features.has('scan') ? { href: '#/scan', label: '読取', icon: '◎', match: (p) => p === '/scan' || p.startsWith('/scan/') } : null,
     { href: '#/settings', label: '設定', icon: '⚙', match: (p) => ['/settings', '/stores', '/family'].includes(p) },
@@ -66,6 +81,7 @@ export function startApp({ config, auth, repo, scanner = null, onMember = null, 
     { pattern: '/settings', auth: 'member', view: () => import('./views/settings.js') },
     { pattern: '/family', auth: 'member', view: () => import('./views/family.js') },
     { pattern: '/compare', auth: 'member', view: () => import('./views/unit-compare.js') },
+    ...(features.has('sales') ? [{ pattern: '/sales', auth: 'member', view: () => import('./views/sales.js') }] : []),
     ...(features.has('scan') && scanner ? [
       // 入力中の状態（選んだ写真・読み取り中・確認中の編集）を持つ画面は、画面復帰時の再読込で描き直さない（レビュー P2 M-4）
       { pattern: '/scan', auth: 'member', keepOnRefresh: true, view: () => import('./views/scan.js') },
@@ -112,12 +128,21 @@ export function startApp({ config, auth, repo, scanner = null, onMember = null, 
     return null;
   }
 
+  let tabPath = null;
+  function drawTabs() {
+    if (tabPath === null) return;
+    renderTabBar(tabbar, TABS.map((t) => ({ ...t, badge: typeof t.badge === 'function' ? t.badge() : t.badge })), tabPath);
+  }
+
   function onRoute(loc, route) {
     const showTabs = route.auth === 'member';
     document.body.classList.toggle('no-tabs', !showTabs);
-    if (showTabs) renderTabBar(tabbar, TABS, loc.path);
+    tabPath = showTabs ? loc.path : null;
+    if (showTabs) drawTabs();
     else replace(tabbar);
   }
+  // データが変わったらタブのバッジ（未読セール）を描き直す
+  state.subscribe(() => drawTabs());
 
   const router = createRouter({ routes, container: app, guard, onRoute, ctx });
 

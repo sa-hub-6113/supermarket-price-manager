@@ -1,11 +1,15 @@
-// メモリキャッシュ（stores, products, aliases, members, prices）と変更通知
+// メモリキャッシュ（stores, products, aliases, members, prices。P3: heartbeat）と変更通知
 import { todayJst } from './lib/date.js';
 import { groupPricesByProduct } from './lib/compare.js';
 
 export const COLLECTIONS = ['stores', 'products', 'aliases', 'members', 'prices'];
 
-export function createState(repo, { now = () => new Date() } = {}) {
-  const data = { stores: [], products: [], aliases: [], members: [], prices: [] };
+/**
+ * @param {object} repo
+ * @param {{now?:()=>Date, heartbeat?:boolean}} [o] heartbeat: 全件の読み込み時に system_heartbeat も読む（P3。停止監視）
+ */
+export function createState(repo, { now = () => new Date(), heartbeat = false } = {}) {
+  const data = { stores: [], products: [], aliases: [], members: [], prices: [], heartbeat: null };
   const listeners = new Set();
   let loadedAt = 0;
   let pricesIndex = null;
@@ -19,17 +23,25 @@ export function createState(repo, { now = () => new Date() } = {}) {
   };
 
   async function reload(names = COLLECTIONS) {
-    const results = await Promise.all(names.map((n) => loaders[n]()));
-    names.forEach((n, i) => {
+    const full = names.length === COLLECTIONS.length;
+    // 稼働状況は表示用なので、読めなくても（0003 未実行・通信エラー）他の読み込みを失敗させない
+    const hb = heartbeat && repo.getHeartbeat && (full || names.includes('heartbeat'))
+      ? Promise.resolve().then(() => repo.getHeartbeat()).catch(() => null)
+      : null;
+    const cols = names.filter((n) => loaders[n]);
+    const results = await Promise.all(cols.map((n) => loaders[n]()));
+    cols.forEach((n, i) => {
       data[n] = results[i];
     });
+    if (hb) data.heartbeat = await hb;
     if (names.includes('prices')) pricesIndex = null;
-    if (names.length === COLLECTIONS.length) loadedAt = Date.now();
+    if (full) loadedAt = Date.now();
     for (const fn of listeners) fn(names);
   }
 
   function clear() {
     for (const n of COLLECTIONS) data[n] = [];
+    data.heartbeat = null;
     pricesIndex = null;
     loadedAt = 0;
   }

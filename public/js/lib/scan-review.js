@@ -4,6 +4,7 @@ import { findCandidates, pickAutoMatch, nameKey } from './normalize.js';
 import { toPer100 } from './units.js';
 import { validatePriceInput, validateProduct, validateSavePricesPayload } from './validate.js';
 import { formatYen } from './format.js';
+import { mergeFlyerResults } from './flyer.js';
 
 const MAX_NOTE = 200;
 
@@ -15,6 +16,7 @@ export const FLAG_LABELS = {
   low_confidence: '読み取りに自信がありません',
   unit_unknown: '単位を判別できませんでした',
   size_unverified: '内容量を読み取れなかったため同名の商品に紐づけました。内容量を確認してください',
+  duplicate_suspect: '同じ名前の品目が別の価格でも読み取られています。重複ならどちらかの「登録する」を外してください',
 };
 
 function hasPack(it) {
@@ -85,10 +87,15 @@ export function applyAutoLink(it, products, aliases) {
 
 /**
  * 読み取り結果 → 確認用の品目
- * @param {{items:object[]}} result
+ * @param {{items:object[], period?:{start:string|null, end:string|null}}} result
+ * @param {{mode?:'tag'|'flyer', products?:object[], aliases?:object[], startIndex?:number,
+ *          period?:{start:string|null, end:string|null}}} [o]
+ *   チラシ（flyer）では、期間がチラシ期間（period。既定は result.period）と同じ品目を「チラシ期間に連動」（periodLinked）にする
  */
-export function toReviewItems(result, { mode = 'tag', products = [], aliases = [] } = {}) {
-  return (result?.items || []).map((r, i) => {
+export function toReviewItems(result, { mode = 'tag', products = [], aliases = [], startIndex = 0, period } = {}) {
+  const pp = period ?? result?.period ?? { start: null, end: null };
+  return (result?.items || []).map((r, idx) => {
+    const i = startIndex + idx;
     let it = {
       key: `i${i}`,
       include: !r.flags?.includes('price_missing'),
@@ -113,6 +120,8 @@ export function toReviewItems(result, { mode = 'tag', products = [], aliases = [
       linkManual: false,
       sizeUnverified: false,
       saleAction: 'update',
+      periodLinked: mode === 'flyer'
+        && (r.saleStart ?? null) === (pp.start ?? null) && (r.saleEnd ?? null) === (pp.end ?? null),
     };
     // パック値札（価格なし）は 100g 単価への換算を既定 ON（7.3）
     if (!it.isPer100g && it.priceInclTax === null && hasPack(it)) {
@@ -121,6 +130,62 @@ export function toReviewItems(result, { mode = 'tag', products = [], aliases = [
     }
     return applyAutoLink(it, products, aliases);
   });
+}
+
+/** 次に使う品目キーの番号（i0, i1, … の最大＋1） */
+export function nextItemIndex(items) {
+  let n = 0;
+  for (const it of items || []) {
+    const m = /^i(\d+)$/.exec(it.key ?? '');
+    if (m) n = Math.max(n, Number(m[1]) + 1);
+  }
+  return n;
+}
+
+/**
+ * チラシ期間を品目に反映する（チラシ期間に連動している品目だけ。force なら全品目を連動させる）
+ * @param {object[]} items 確認用の品目
+ * @param {{start:string|null, end:string|null}} period
+ */
+export function applyPeriod(items, period, { force = false } = {}) {
+  const start = period?.start || null;
+  const end = period?.end || null;
+  return (items || []).map((it) => {
+    if (it.kind !== 'sale' || !(force || it.periodLinked)) return it;
+    return { ...it, saleStart: start, saleEnd: end, periodLinked: true };
+  });
+}
+
+/**
+ * 確認中のチラシ（sessionStorage の scan.review）に、次の写真の読み取り結果を足す（P3）。
+ * 確認画面で既に編集中なら、編集内容は残し、新しく増えた品目だけを末尾に追加する。
+ * @param {{result:object, items:object[]|null, period?:{start:string|null,end:string|null}|null}} review
+ * @returns {{review:object, added:number, merged:number, suspects:number, parts:number}}
+ */
+export function appendFlyerPart(review, partResult, { products = [], aliases = [] } = {}) {
+  const m = mergeFlyerResults(review.result, partResult);
+  const next = { ...review, result: m.result };
+  if (Array.isArray(review.items)) {
+    // 確認画面のチラシ期間が未入力なら、読み取れた期間で補う
+    const cur = review.period ?? { start: null, end: null };
+    const period = { start: cur.start || m.result.period.start, end: cur.end || m.result.period.end };
+    const changed = period.start !== cur.start || period.end !== cur.end;
+    let items = changed ? applyPeriod(review.items, period) : review.items;
+    const more = applyPeriod(
+      toReviewItems({ items: m.added }, { mode: 'flyer', products, aliases, startIndex: nextItemIndex(items), period: m.result.period }),
+      period,
+    );
+    items = items.concat(more);
+    next.items = items;
+    next.period = period;
+  }
+  return { review: next, added: m.added.length, merged: m.merged, suspects: m.suspects, parts: m.result.parts };
+}
+
+/** チラシ期間に連動している品目があるのにチラシ期間が未入力か */
+export function needsPeriod(items, period) {
+  return (items || []).some((it) => it.include && it.kind === 'sale' && it.periodLinked && (!it.saleStart || !it.saleEnd))
+    && (!period?.start || !period?.end);
 }
 
 /** 品目の表示用フラグ（読み取り時のフラグ＋照合で付くフラグ） */

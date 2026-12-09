@@ -1,11 +1,11 @@
-// 本番のエントリ: Supabase（Auth・PostgREST）と /api/scan のアダプタでアプリを起動する
+// 本番のエントリ: Supabase（Auth・PostgREST）と /api/scan・/api/push-test のアダプタでアプリを起動する
 import { CONFIG } from './config.js';
 import { createAuthClient } from './api/auth.js';
 import { createRestClient } from './api/rest.js';
 import { createRepo } from './api/repo.js';
-import { createServerScanner } from './api/functions.js';
+import { createServerScanner, createPushTester } from './api/functions.js';
 import { blobToBase64 } from './image.js';
-import { registerServiceWorker } from './push.js';
+import { registerServiceWorker, createPushClient } from './push.js';
 import { startApp } from './app.js';
 
 const auth = createAuthClient({ config: CONFIG });
@@ -14,11 +14,20 @@ const rest = createRestClient({
   apiKey: CONFIG.SUPABASE_ANON_KEY,
   getAccessToken: (o) => auth.getAccessToken(o),
 });
+const repo = createRepo(rest);
+const getAccessToken = (o) => auth.getAccessToken(o);
+const push = CONFIG.FEATURES.includes('sales')
+  ? createPushClient({ config: CONFIG, repo, tester: createPushTester({ getAccessToken }) })
+  : null;
 
 startApp({
   config: CONFIG,
   auth,
-  repo: createRepo(rest),
-  scanner: createServerScanner({ getAccessToken: (o) => auth.getAccessToken(o), toBase64: blobToBase64 }),
-  onMember: registerServiceWorker,
+  repo,
+  scanner: createServerScanner({ getAccessToken, toBase64: blobToBase64 }),
+  push,
+  onMember: async () => {
+    await registerServiceWorker();
+    push?.resync();
+  },
 });

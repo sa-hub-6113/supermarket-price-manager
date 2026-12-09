@@ -2,8 +2,8 @@
 
 スーパーごとの商品価格を家族で記録・比較する PWA です。Netlify（静的配信＋Functions）と Supabase（Postgres＋Auth）の無料枠で動きます。ビルド工程も外部 npm 依存もありません。
 
-- 設計書: [docs/design.md](docs/design.md)（v1.2）／ レビュー: [docs/review.md](docs/review.md)
-- 現在のフェーズ: **P2（画像読み取り）**。P1（ログイン・家族管理、店舗・商品・価格の手入力、店舗間比較・単位価格比較、PWA、毎日のジョブ）に、値札・POP の写真からの読み取り（Gemini）→ 確認・修正 → 一括登録を追加
+- 設計書: [docs/design.md](docs/design.md)（v1.5）／ レビュー: [docs/review.md](docs/review.md)、[docs/review-p2.md](docs/review-p2.md)
+- 現在のフェーズ: **P3（セール通知）**。P1（ログイン・家族管理、店舗・商品・価格の手入力、比較、PWA、毎日のジョブ）、P2（値札・POP の読み取り）に、チラシ取込（上下半分ずつ 2 回撮ってまとめて登録）、セール一覧・新着バッジ、毎朝 7:00 の Web Push、毎日のジョブの停止監視を追加
 
 ## 開発
 
@@ -16,7 +16,7 @@ node scripts/gen-icons.mjs   # アイコン PNG の再生成（生成済みの�
 
 ## セットアップ
 
-手順の詳細は設計書 12 章にあります。1〜5 が P1、6 が P2 で追加する設定です。
+手順の詳細は設計書 12 章にあります。1〜5 が P1、6 が P2、7 が P3 で追加する設定です。
 
 ### 1. Supabase
 
@@ -62,7 +62,8 @@ node scripts/gen-icons.mjs   # アイコン PNG の再生成（生成済みの�
 ```js
 SUPABASE_URL: 'https://<ref>.supabase.co',
 SUPABASE_ANON_KEY: '<publishable キー>',
-FEATURES: ['scan'],      // P1 は []、P2 は ['scan']
+VAPID_PUBLIC_KEY: '<VAPID 公開鍵>',   // P3（下の 7）
+FEATURES: ['scan', 'flyer', 'sales'],  // P1 は []、P2 は ['scan']、P3 は ['scan', 'flyer', 'sales']
 ```
 
 ### 4. Netlify
@@ -114,7 +115,38 @@ P2 をデプロイする前に、次の順に設定する（**SQL を先に実�
 
 Netlify のクレジット: 読み取り 1 回あたり Function が十数秒動くため、毎日上限（100 回）まで使い切ると読み取りだけで月 約 120 クレジットになる（無料枠 300）。その月は本番デプロイを 11 回以内にする。通常の使い方（月 150 回程度）なら約 6 クレジット。
 
-### 7. 家族の追加
+### 7. P3（チラシ取込・セール通知・停止監視）の追加設定
+
+P3 をデプロイする前に、次の順に設定する（**SQL を先に実行**）。
+
+1. **Supabase**: SQL Editor で `supabase/migrations/0003_push.sql` を 1 回だけ実行する（通知の購読テーブル `push_subscriptions`、登録用の関数 `register_push_subscription`、稼働状況 `system_heartbeat` を家族が閲覧できる設定）。任意で `supabase/checks/push_check.sql` の `<…>` を置き換えて実行し、権限を確認する（最後に rollback するのでデータは残らない）。
+2. **VAPID 鍵の生成**（通知の送信元を証明する鍵。Node だけで作れる）:
+   ```sh
+   node scripts/gen-vapid.mjs
+   # VAPID_PUBLIC_KEY=B....（公開鍵）
+   # VAPID_PRIVATE_KEY=....（秘密鍵）
+   ```
+   - 公開鍵は `public/js/config.js` の `VAPID_PUBLIC_KEY` と Netlify の環境変数の両方に設定する。
+   - **秘密鍵は Netlify の環境変数だけ**に設定する（`config.js`・リポジトリ・チャットに貼らない）。
+   - 鍵を作り直すと、各端末で「通知を有効にする」をやり直す必要がある。
+3. **Netlify の環境変数**（スコープ Functions、デプロイコンテキスト All。秘密鍵は "Contains secret values" をオン）:
+
+| 変数 | 必須 | 値 |
+|---|---|---|
+| `VAPID_PUBLIC_KEY` | ○ | 手順 2 の公開鍵 |
+| `VAPID_PRIVATE_KEY` | ○ | 手順 2 の秘密鍵 |
+| `VAPID_SUBJECT` | ○ | `mailto:<連絡先のメールアドレス>` |
+| `FEATURES` | | **削除する**（未設定 = `heartbeat,scan_cleanup,sale_notify`。毎朝のセール通知が加わる） |
+
+4. `public/js/config.js` の `FEATURES` を `['scan', 'flyer', 'sales']`、`APP_VERSION` を `1.2.0-p3` にする（コミット済み。`VAPID_PUBLIC_KEY` だけ手順 2 の値に書き換えてコミットする）。下部タブに「セール」が、読取画面に「チラシ」が出る。
+5. **通知の許可（家族それぞれの端末で）**: Android の Chrome（またはインストールしたアプリ）で 設定 > 通知 の「通知を有効にする」を押し、Chrome の確認で「許可」を選ぶ。表示が「許可済み・この端末に毎朝 7:00 のセール情報が届きます」になれば登録済み。「拒否」してしまった場合は Chrome の サイトの設定 > 通知 で許可に戻してからやり直す。
+6. **push-test での確認**: 同じ画面の「テスト通知を送る」で、この人の登録済みの全端末に「テスト通知」が届くことを確認する（押した後 30 秒は押せない）。「成功 n台」と出ても届かない場合は、端末の通知設定（Chrome の通知・おやすみモード）を確認する。無効になった登録はこのとき自動で削除される。
+7. **毎朝の通知の確認**: Netlify の Functions 画面で `daily-job` を「Run now」→ その日に開催中のセールが 1 通にまとまって届く。同じ日にもう一度実行しても 2 通目は来ない（通知済みの印を先に付けるため）。結果は アプリの 設定 > 稼働状況 に「最終実行 12/9 07:00（成功）」のように出る。
+8. **停止監視**: 毎日の自動処理が 2 日以上動いていない、または前回失敗した場合は、商品一覧の上部に赤い警告が出る。設定 > 稼働状況 で内容を確認する（VAPID の設定漏れは「失敗: sale_notify:SERVER_MISCONFIG」）。
+
+チラシの読み取りのコツ: チラシは「読取」で「チラシ」を選び、上半分・下半分のように 2 回に分けて、文字が読める大きさで撮る。1 枚目の後に「2枚目を読み取る」で続けると、重なった品目を 1 つにまとめた 1 つの確認画面になる。店舗とチラシ期間は確認画面の上部でまとめて指定・修正できる。品目が多すぎて読み取りが途中で切れた場合は、読めた分だけが表示される（警告あり）。チラシ 1 枚は読み取り 2 回分を使う。
+
+### 8. 家族の追加
 
 管理者（owner）が アプリの 設定 > 家族管理 でメールアドレスを追加する。追加された人はログイン画面から自分のメールでログインし、表示名を入れて参加する。
 
@@ -122,7 +154,9 @@ Netlify のクレジット: 読み取り 1 回あたり Function が十数秒動
 
 `public/demo.html` は、Supabase や Netlify を設定する前でも画面を試せるデモ版です（設計書 8.6）。
 
-- ログイン不要。家族「デモ家族」の管理者としてログインしている扱いで、初回にサンプルデータ（店舗 3・商品 10・セール・量り売りの精肉）が入ります。
+- ログイン不要。家族「デモ家族」の管理者としてログインしている扱いで、初回にサンプルデータ（店舗 3・商品 10・開催中／開催予定のセール・量り売りの精肉）が入ります。起動直後から「セール」タブに新着バッジが出ます。
+- チラシ取込: 「読取」→「チラシ」。Claude の読み取り機能が使えないときは「サンプルのチラシ（上半分）で試す」→「（下半分）を追加」で、2 枚のマージ → 確認 → 登録 → セール一覧への反映まで試せます。
+- 通知（Web Push）は artifact では使えないため、設定画面には「デモ版では通知は試せません（本番で利用可）」とだけ表示します。稼働状況はデモ用の値です。
 - データはこのブラウザ（localStorage）だけに保存されます。設定 > 「デモデータをリセット」で最初の状態に戻せます。
 - 画像読み取りは、Claude の artifact で開いたときだけ Claude の読み取り機能を使います（本番の Gemini と同じ指示・同じ検証）。使えないときは「サンプルの読み取り結果で試す」で確認画面を試せます。
 - **artifact として公開するときは、公開後にページの capability として `{"sample":{"images":true}}` を宣言してください。** 宣言がないと Claude の読み取り機能（`claude.use("sample")`）が使えず、「サンプルの読み取り結果で試す」だけになります（`demo-files.mjs` の出力にも表示されます）。
@@ -145,8 +179,9 @@ public/            静的配信（index.html, sw.js, manifest, css, icons, js/�
   js/api/          Supabase Auth / PostgREST の薄いクライアント（fetch のみ）
   js/views/        各画面
   js/demo/         デモ版のアダプタ（ブラウザ内保存の repo・デモ用 auth・Claude で読む scanner）
-netlify/functions  daily-job（Scheduled）、scan（POST /api/scan。P2）
+netlify/functions  daily-job（Scheduled。P3 でセール通知）、scan（POST /api/scan。P2）、push-test（POST /api/push-test。P3）
 netlify/lib        Functions 共通処理
-supabase/          マイグレーション・初期データ・RLS 確認スクリプト
+supabase/          マイグレーション（0001〜0003）・初期データ・RLS 確認スクリプト
+scripts/           gen-vapid（VAPID 鍵）・gen-icons・demo-files・demo-screenshots・check-syntax
 tests/             node --test
 ```

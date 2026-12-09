@@ -1,4 +1,4 @@
-// Netlify Functions の呼び出し（設計書 8.2）。P2: /api/scan。
+// Netlify Functions の呼び出し（設計書 8.2）。P2: /api/scan、P3: /api/push-test。
 // 読み取りは「scanner アダプタ」として提供する（デモ版は js/demo/sample-scanner.js で差し替える）。
 import { ScanError } from '../lib/scan-errors.js';
 
@@ -65,6 +65,49 @@ export function createServerScanner(deps) {
         usage: json?.usage ?? null,
         retryAfter: Number.isFinite(ra) && ra > 0 ? ra : null,
       });
+    },
+  };
+}
+
+/**
+ * テスト通知（POST /api/push-test。P3）
+ * @param {{getAccessToken:(o?:{force?:boolean})=>Promise<string|null>, fetch?:Function, endpoint?:string, timeoutMs?:number}} deps
+ */
+export function createPushTester(deps) {
+  const doFetch = (...a) => (deps.fetch ?? globalThis.fetch.bind(globalThis))(...a);
+  const endpoint = deps.endpoint ?? '/api/push-test';
+  const post = (token) => doFetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: '{}',
+    signal: AbortSignal.timeout(deps.timeoutMs ?? 30000),
+  });
+  const fail = (message, code) => Object.assign(new Error(message), { userMessage: message, code });
+  return {
+    /** @returns {Promise<{endpointHost:string, status:number, ok:boolean, removed?:boolean}[]>} */
+    async send() {
+      let token = await deps.getAccessToken();
+      if (!token) throw fail('再ログインしてください', 'UNAUTHENTICATED');
+      let res;
+      try {
+        res = await post(token);
+        if (res.status === 401) {
+          token = await deps.getAccessToken({ force: true });
+          if (!token) throw fail('再ログインしてください', 'UNAUTHENTICATED');
+          res = await post(token);
+        }
+      } catch (e) {
+        if (e?.userMessage) throw e;
+        throw fail('通信できませんでした。電波の良い場所で再試行してください', 'NETWORK');
+      }
+      let json = null;
+      try {
+        json = await res.json();
+      } catch {
+        json = null;
+      }
+      if (res.ok && json?.ok && Array.isArray(json.results)) return json.results;
+      throw fail(json?.error?.message || 'テスト通知を送れませんでした', json?.error?.code || 'INTERNAL');
     },
   };
 }

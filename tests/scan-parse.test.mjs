@@ -205,7 +205,8 @@ test('conditions は 100 文字、brand は 40 文字で切り詰め', () => {
 
 test('戻り値の result は camelCase（4.4 の形式）', () => {
   const r = tag({ image_kind: 'price_tag', items: [{ name: 'x', price_incl_tax: 100, is_sale: false, confidence: 0.9 }] });
-  assert.deepEqual(Object.keys(r.result).sort(), ['imageKind', 'items', 'period', 'storeNameHint', 'warnings']);
+  assert.deepEqual(Object.keys(r.result).sort(), ['imageKind', 'items', 'period', 'storeNameHint', 'truncated', 'warnings']); // truncated は P3
+  assert.equal(r.result.truncated, false);
   assert.deepEqual(Object.keys(r.result.items[0]).sort(), [
     'brand', 'conditions', 'confidence', 'flags', 'isPer100g', 'isSale', 'name', 'packPriceInclTax', 'packWeightG',
     'priceExclTax', 'priceInclTax', 'quantity', 'saleEnd', 'saleStart', 'taxRate', 'unit',

@@ -11,7 +11,8 @@ export const SCAN_MESSAGES = {
   SERVER_MISCONFIG: '設定に問題があります。管理者に連絡してください',
   GEMINI_UNAVAILABLE: '読み取りサービスが一時的に使えません',
   GEMINI_BLOCKED: '読み取れませんでした。手入力してください',
-  GEMINI_TRUNCATED: '品目が多すぎます。チラシを分けて撮影してください',
+  GEMINI_TRUNCATED: '品目が多すぎて読み取りが途中で止まりました。チラシを半分ずつ撮影してください',
+  FLYER_IN_TAG_MODE: 'チラシの画像のようです。「チラシ」を選んで、上下半分ずつ撮って読み取ってください',
   PARSE_ERROR: '読み取れませんでした。手入力してください',
   GEMINI_TIMEOUT: '時間内に読み取れませんでした',
   UPSTREAM_ERROR: '一時的に処理できません。しばらくしてから再試行してください',
@@ -31,6 +32,8 @@ export const SCAN_MESSAGES = {
 export const NO_RETRY_CODES = new Set([
   'DAILY_LIMIT', 'GEMINI_QUOTA_EXHAUSTED', 'SERVER_MISCONFIG', 'NOT_MEMBER', 'UNAUTHENTICATED',
   'SAMPLE_UNAVAILABLE', 'SAMPLE_NOT_GRANTED', 'SAMPLE_RATE_LIMITED', 'SAMPLE_NO_IMAGES',
+  // 同じ写真・同じモードで読み直しても同じ結果になる（チラシモードでの読み直しを案内する）
+  'FLYER_IN_TAG_MODE',
 ]);
 
 /** 回数を使い切った扱いにするコード（残り 0 として保存し、リセットまで [読み取る] を無効化） */

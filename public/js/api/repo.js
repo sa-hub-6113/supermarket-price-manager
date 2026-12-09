@@ -115,5 +115,24 @@ export function createRepo(rest) {
     async deletePrice(id) {
       await rest.request('prices', { method: 'DELETE', params: { id: `eq.${id}` }, prefer: 'return=minimal' });
     },
+
+    // --- セール・通知・稼働状況（P3） ---
+    /** セール一覧を見たことを記録（未読バッジを消す） */
+    markSalesSeen() {
+      return rest.rpc('mark_sales_seen', {});
+    },
+    /** 毎日のジョブの最終実行記録（0003 未実行・権限なしは呼び出し側で null 扱い） */
+    async getHeartbeat() {
+      const { data } = await rest.request('system_heartbeat', { params: { select: 'last_run_at,last_result', id: 'eq.1', limit: 1 } });
+      return Array.isArray(data) && data[0] ? data[0] : null;
+    },
+    /** @param {{p_endpoint:string, p_p256dh:string, p_auth:string, p_user_agent:string|null}} args */
+    registerPushSubscription(args) {
+      return rest.rpc('register_push_subscription', args);
+    },
+    /** 自分の購読を endpoint で削除（RLS で本人の行のみ。endpoint は URLSearchParams でエンコードされる。レビュー M-4） */
+    async deletePushSubscription(endpoint) {
+      await rest.request('push_subscriptions', { method: 'DELETE', params: { endpoint: `eq.${endpoint}` }, prefer: 'return=minimal' });
+    },
   };
 }

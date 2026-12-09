@@ -49,3 +49,22 @@ export async function shrinkToLimit({ width, height, mode = 'tag', maxBytes = MA
   }
   return { ok: false, code: 'TOO_LARGE', attempts };
 }
+
+/**
+ * 小さすぎる画像の警告（P3）。短辺がこれ未満だと文字（特にチラシの小さな文字）が読めないことがある。
+ * チラシは長辺 2048px に縮小して送るため、元画像の短辺 800px 未満を目安にする。
+ */
+export const MIN_SHORT_EDGE = { tag: 400, flyer: 800 };
+
+/** @returns {string|null} 警告文（問題なければ null） */
+export function smallImageWarning(width, height, mode = 'tag') {
+  const w = Number(width);
+  const h = Number(height);
+  if (!(w > 0) || !(h > 0)) return null;
+  const min = MIN_SHORT_EDGE[mode] ?? MIN_SHORT_EDGE.tag;
+  const short = Math.min(w, h);
+  if (short >= min) return null;
+  return mode === 'flyer'
+    ? `画像が小さいため（${Math.round(w)}×${Math.round(h)}）、文字が読めない可能性があります。チラシは上下半分ずつ、文字がはっきり読める大きさで撮ってください`
+    : `画像が小さいため（${Math.round(w)}×${Math.round(h)}）、文字が読めない可能性があります。値札に近づいて撮ってください`;
+}

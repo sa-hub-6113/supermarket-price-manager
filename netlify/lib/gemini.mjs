@@ -1,5 +1,5 @@
 // Gemini 呼び出し（設計書 5 章）。fetch・sleep・now は注入（node --test でモック）。
-import { SYSTEM_PROMPT, buildUserPrompt, RESPONSE_SCHEMA } from '../../public/js/lib/scan-prompt.js';
+import { SYSTEM_PROMPT, buildUserPrompt, RESPONSE_SCHEMA, schemaWithoutOrdering } from '../../public/js/lib/scan-prompt.js';
 
 export const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 /**
@@ -9,6 +9,10 @@ export const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
  */
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 export const DEFAULT_TIMEOUT_MS = 45000;
+/**
+ * 出力トークン上限（thinking を含むため下げない。レビュー M-2）。
+ * チラシで上限に達した場合は、切れた JSON から読めた品目だけを救済する（P3。scan-parse.js / flyer.js）。
+ */
 export const MAX_OUTPUT_TOKENS = 16384;
 /** 5xx のリトライは残り時間がこれ以上あるときだけ */
 export const RETRY_MIN_REMAINING_MS = 15000;
@@ -40,14 +44,15 @@ export function thinkingConfigFor(model, setting) {
 
 /**
  * generateContent のリクエスト本文
- * @param {{mode:'tag'|'flyer', mimeType:string, data:string, today:string, model?:string, thinking?:string|null, withThinking?:boolean}} o
+ * @param {{mode:'tag'|'flyer', mimeType:string, data:string, today:string, model?:string, thinking?:string|null,
+ *          withThinking?:boolean, withOrdering?:boolean}} o
  */
-export function buildGeminiRequest({ mode, mimeType, data, today, model = DEFAULT_GEMINI_MODEL, thinking = 'low', withThinking = true }) {
+export function buildGeminiRequest({ mode, mimeType, data, today, model = DEFAULT_GEMINI_MODEL, thinking = 'low', withThinking = true, withOrdering = true }) {
   const generationConfig = {
     temperature: 0,
     maxOutputTokens: MAX_OUTPUT_TOKENS,
     responseMimeType: 'application/json',
-    responseSchema: RESPONSE_SCHEMA,
+    responseSchema: withOrdering ? RESPONSE_SCHEMA : schemaWithoutOrdering(),
   };
   const tc = withThinking ? thinkingConfigFor(model, thinking) : null;
   if (tc) generationConfig.thinkingConfig = tc;
@@ -69,19 +74,20 @@ export function geminiUrl(model) {
 }
 
 /**
- * 応答 JSON から本文テキストを取り出す
- * @returns {{ok:true, text:string} | {ok:false, code:'GEMINI_BLOCKED'|'GEMINI_TRUNCATED'}}
+ * 応答 JSON から本文テキストを取り出す。
+ * 出力上限（MAX_TOKENS）で止まった場合も、テキストがあれば truncated: true で返す（読めた品目を救済する。P3）。
+ * @returns {{ok:true, text:string, truncated:boolean} | {ok:false, code:'GEMINI_BLOCKED'|'GEMINI_TRUNCATED'}}
  */
 export function extractGeminiText(json) {
   if (json?.promptFeedback?.blockReason) return { ok: false, code: 'GEMINI_BLOCKED' };
   const c = Array.isArray(json?.candidates) ? json.candidates[0] : null;
   if (!c) return { ok: false, code: 'GEMINI_BLOCKED' };
   if (BLOCK_REASONS.has(c.finishReason)) return { ok: false, code: 'GEMINI_BLOCKED' };
-  if (c.finishReason === 'MAX_TOKENS') return { ok: false, code: 'GEMINI_TRUNCATED' };
+  const truncated = c.finishReason === 'MAX_TOKENS';
   const parts = Array.isArray(c.content?.parts) ? c.content.parts : [];
   const text = parts.filter((p) => !p.thought && typeof p.text === 'string').map((p) => p.text).join('');
-  if (!text.trim()) return { ok: false, code: 'GEMINI_BLOCKED' };
-  return { ok: true, text };
+  if (!text.trim()) return { ok: false, code: truncated ? 'GEMINI_TRUNCATED' : 'GEMINI_BLOCKED' };
+  return { ok: true, text, truncated };
 }
 
 /** 429 の本文 → 日次枠（PerDay）か分間上限か */
@@ -103,11 +109,17 @@ function isThinkingError(body, text) {
   return /thinking/i.test(msg);
 }
 
+/** スキーマの propertyOrdering に未対応のモデル（P3 で追加した項目） */
+function isOrderingError(body, text) {
+  const msg = `${body?.error?.message ?? ''} ${text ?? ''}`;
+  return /property_?ordering/i.test(msg);
+}
+
 /**
  * Gemini を呼ぶ（5xx の 1 回リトライ、thinking 非対応 400 の 1 回再試行、タイムアウト）
  * @param {{apiKey:string, model:string, thinking?:string, timeoutMs?:number, mode:string, mimeType:string, data:string, today:string,
  *          fetch:Function, now?:()=>number, sleep?:(ms:number)=>Promise<void>, log?:Console}} o
- * @returns {Promise<{ok:true, text:string, attempts:number} | {ok:false, status:number, code:string, retryAfter?:string|null, attempts:number}>}
+ * @returns {Promise<{ok:true, text:string, truncated:boolean, attempts:number} | {ok:false, status:number, code:string, retryAfter?:string|null, attempts:number}>}
  */
 export async function callGemini(o) {
   const now = o.now ?? (() => Date.now());
@@ -116,6 +128,7 @@ export async function callGemini(o) {
   const timeoutMs = o.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const deadline = now() + timeoutMs;
   let withThinking = true;
+  let withOrdering = true;
   let retried5xx = false;
   let retriedThinking = false;
   let attempts = 0;
@@ -124,7 +137,7 @@ export async function callGemini(o) {
     const remaining = deadline - now();
     if (remaining <= 0) return { ok: false, status: 504, code: 'GEMINI_TIMEOUT', attempts };
     const body = buildGeminiRequest({
-      mode: o.mode, mimeType: o.mimeType, data: o.data, today: o.today, model: o.model, thinking: o.thinking, withThinking,
+      mode: o.mode, mimeType: o.mimeType, data: o.data, today: o.today, model: o.model, thinking: o.thinking, withThinking, withOrdering,
     });
     attempts++;
     let res;
@@ -157,13 +170,18 @@ export async function callGemini(o) {
     if (res.status === 200) {
       const r = extractGeminiText(json);
       if (!r.ok) return { ok: false, status: 502, code: r.code, attempts };
-      return { ok: true, text: r.text, attempts };
+      return { ok: true, text: r.text, truncated: r.truncated, attempts };
     }
     if (res.status === 400) {
       if (withThinking && !retriedThinking && isThinkingError(json, text) && thinkingConfigFor(o.model, o.thinking)) {
         retriedThinking = true;
         withThinking = false;
         log.log?.('gemini: retry without thinkingConfig');
+        continue;
+      }
+      if (withOrdering && isOrderingError(json, text)) {
+        withOrdering = false;
+        log.log?.('gemini: retry without propertyOrdering');
         continue;
       }
       return { ok: false, status: 422, code: 'IMAGE_UNREADABLE', attempts };

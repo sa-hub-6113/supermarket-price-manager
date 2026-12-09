@@ -1,7 +1,7 @@
 # スーパー価格管理アプリ 設計書
 
-- 版: 1.4（2026-12-09）P2 コードレビュー（docs/review-p2.md）を反映（日次上限の予約 RPC、時間予算、S08 の状態保持ほか。対応一覧は末尾「15」）
-- 履歴: 1.3（2026-12-09）P2 実装に合わせて更新（既定モデル Gemini 3.5 Flash Lite、日次上限 18 → 100 回、Netlify クレジット見積り、デモ版 8.6） ／ 1.2（2026-12-08）レビュー（docs/review.md）とユーザー決定を反映（段階開発 P1〜P3、量り売り商品、Gemini 日次上限 18 回、flyer_imports 削除ほか。対応一覧は末尾「14. レビュー対応表」） ／ 1.1 Android のみ・Gmail SMTP・サイズ別商品・通知/デプロイ運用の確定 ／ 1.0 初版
+- 版: 1.5（2026-12-09）P3 実装に合わせて更新（チラシの上下 2 回撮影とマージ、出力が途中で切れた JSON の救済、値札モードにチラシが来たときの案内、小さすぎる画像の警告、セール一覧・通知・停止監視の実装、デモ版のチラシ取込。設計と異なる判断は末尾「16」）
+- 履歴: 1.4（2026-12-09）P2 コードレビュー（docs/review-p2.md）を反映（日次上限の予約 RPC、時間予算、S08 の状態保持ほか。対応一覧は末尾「15」） ／ 1.3（2026-12-09）P2 実装に合わせて更新（既定モデル Gemini 3.5 Flash Lite、日次上限 18 → 100 回、Netlify クレジット見積り、デモ版 8.6） ／ 1.2（2026-12-08）レビュー（docs/review.md）とユーザー決定を反映（段階開発 P1〜P3、量り売り商品、Gemini 日次上限 18 回、flyer_imports 削除ほか。対応一覧は末尾「14. レビュー対応表」） ／ 1.1 Android のみ・Gmail SMTP・サイズ別商品・通知/デプロイ運用の確定 ／ 1.0 初版
 - 対象読者: レビューエージェント、開発・テストエージェント（本書のみを読んで作業できることを目標とする）
 - 前提: 本書の要件と「13. 確定事項」はすべてユーザー合意済み
 
@@ -290,7 +290,10 @@ flowchart TD
 - 店舗（必須）: 事前選択（Gemini が店名を読めても確認画面でヒント表示のみ）
 - [カメラで撮る]（`<input type=file accept="image/*" capture="environment">`）/ [写真を選ぶ]（capture なし）
 - プレビュー（`URL.createObjectURL`、送信後すぐ `revokeObjectURL`）
-- 案内: 「チラシは文字が読める大きさで、半分ずつ撮ると精度が上がります」
+- 案内: 「チラシは品目が多いので、上半分・下半分のように 2 回に分けて、文字が読める大きさで撮ってください」
+- [P3] チラシは**上下半分ずつ撮って 2 回**読む。1 枚目の結果は `scan.review` に保存して S08 に留まり、「読み取り済み: 1枚・n件」と [2枚目を読み取る] [確認へ進む] [破棄して最初から] を出す（店舗は 1 枚目に固定）。2 枚目の結果は `mergeFlyerResults`（`lib/flyer.js`）で 1 枚目にマージし、S09 へ。最大 4 枚（`MAX_FLYER_PARTS`）。S09 からも「写真を追加で読み取る」で戻れる（編集中の品目は残し、増えた品目だけ追加）
+- [P3] 選んだ写真の短辺が チラシ 800px・値札 400px 未満なら「文字が読めない可能性があります」と警告する（読み取りは止めない。結果の warnings にも入れる。`smallImageWarning`）
+- [P3] 値札・POP モードでチラシの画像を読んだ（`imageKind = 'flyer'`）場合は確認画面へ進まず、「チラシの画像のようです」と [チラシで読み直す]（モードを切り替え、写真はそのまま）[このまま確認する] を出す。品目が 0 件（出力が切れた等）なら `FLYER_IN_TAG_MODE` のエラーと [チラシで読み直す]
 - 「今日の残り（目安）: n 回 / 100 回（17:00 頃リセット）」を表示。値は直近の応答の `usage`（`remaining`, `limit`, `resetsAt`）を `localStorage` に保存したもの。画面表示時に未取得なら表示しない（回数確認のためだけに Function を呼ばない）。リセット時刻は Gemini の日次枠と同じ太平洋時間 0 時（JST 16:00 または 17:00。5.8）
 - 残り 0 回（`usage.remaining === 0` かつ `resetsAt` 前）の場合は [読み取る] を無効化し、「今日の読み取り回数を使い切りました。手入力で登録してください（17:00 頃から再び使えます）」と [手入力する（S05へ）] を表示
 - [読み取る] → 送信中スピナー（最大 60 秒）
@@ -298,6 +301,8 @@ flowchart TD
 
 #### S09 読み取り結果確認・修正 [P2]（チラシ関連の項目は P3）
 - 上部: 店舗名、（チラシ時）チラシ期間 開始・終了（全品目の既定値。読み取れなければ空で必須入力）、Gemini が読んだ店名ヒント、warnings
+  - [P3] チラシ期間を変更すると、期間が「チラシ期間と同じ」品目（`periodLinked`）にまとめて反映する。品目の期間を個別に変えるとその品目は連動しなくなる。[全品目に適用] で全品目をチラシ期間にそろえる。チラシ期間が空のまま連動品目を登録しようとすると「チラシ期間を入力してください」
+  - [P3] 何枚の写真から読んだか、[写真を追加で読み取る]、[すべて登録する] [すべて外す]
 - 品目カード（読み取り件数分）:
   - [登録する] チェック（既定 ON。`price_missing` の品目は既定 OFF）
   - 商品名（編集可）、内容量・単位（編集可。新規商品作成時にその商品の内容量になる）、[量り売り（100g単価）] チェック（Gemini が 100g あたり価格を読んだ品目は既定 ON。ON のとき価格欄は 100g 単価。パック価格と重さしか読めていない品目で ON にすると `toPer100` で換算し、元の表示をメモに残す）
@@ -305,7 +310,7 @@ flowchart TD
   - 税込価格（必須）、税抜・税率（あれば表示）、単位価格（参考表示）
   - 種別（値札時のみ切替可。チラシは常にセール）、品目別期間（既定はチラシ期間。折りたたみで上書き可）
   - 条件（「お一人様2点限り」等。保存時はメモへ）
-  - フラグ表示（黄色）: `tax_assumed`「税込表示がなく 8% で計算しました」、`price_missing`「価格を読み取れませんでした」、`dates_assumed`「期間を今日と仮定しました」、`low_confidence`「読み取りに自信がありません」、`unit_unknown`「単位を判別できませんでした」、`size_unverified`「内容量を読み取れなかったため同名の商品に紐づけました。内容量を確認してください」（クライアント側の照合で付与）
+  - フラグ表示（黄色）: `tax_assumed`「税込表示がなく 8% で計算しました」、`price_missing`「価格を読み取れませんでした」、`dates_assumed`「期間を今日と仮定しました」、`low_confidence`「読み取りに自信がありません」、`unit_unknown`「単位を判別できませんでした」、`size_unverified`「内容量を読み取れなかったため同名の商品に紐づけました。内容量を確認してください」（クライアント側の照合で付与）、[P3] `duplicate_suspect`「同じ名前の品目が別の価格でも読み取られています。重複ならどちらかの「登録する」を外してください」（重複統合で付与）
 - 登録前チェック: 同じ商品×店舗×期間で価格だけ違う既存セールがある品目には「登録済みのセール（198円）を更新しますか」を表示（既定: 更新。更新を選んだ品目は登録後に PATCH で既存行を更新し、save_prices からは除外する）
 - 下部固定: [n件を登録] → validate.js で全件検証 → `rpc/save_prices`（source=tag/flyer）→ 結果「登録 n件 / 新規商品 k件 / 重複スキップ m件」→ S03
 - 読み取り結果は `sessionStorage`（キー `scan.review`）に保持し、リロードしても失われないようにする。登録完了・破棄で削除。
@@ -1183,8 +1188,17 @@ commit;
 
 ### 3.5 マイグレーション `supabase/migrations/0003_push.sql` [P3]
 
+v1.5 で実装に合わせて更新（`register_push_subscription` での FCM 以外の拒否・1 人 10 端末まで・鍵の文字種の CHECK を追加）。確認スクリプトは `supabase/checks/push_check.sql`。
+
 ```sql
+-- =====================================================================
 -- 0003_push.sql : Web Push 購読・停止監視（P3）
+-- 0001_init.sql・0002_scan.sql の実行後、P3 を Netlify にデプロイする前に SQL Editor で 1 回だけ実行する。
+--   - push_subscriptions: 本人だけが閲覧・削除できる。登録は rpc/register_push_subscription だけ（insert/update 権限なし）
+--   - 招待メールの削除で、その人の購読も消す（0001 のトリガ関数を置き換え）
+--   - system_heartbeat: 家族全員が閲覧のみ（S03 の停止警告・S11 の稼働状況。中身は件数と時刻だけ）
+-- 送信（daily-job の sale_notify）は service role で行う。prices.push_notified_at は 0001 のトリガで利用者から変更できない。
+-- =====================================================================
 begin;
 
 create table public.push_subscriptions (
@@ -1194,13 +1208,13 @@ create table public.push_subscriptions (
   -- 対象は Android Chrome のみ（FCM）。任意 URL への送信（SSRF）を防ぐためホストを限定（レビュー L-5）
   endpoint   text not null unique
              check (endpoint ~ '^https://fcm\.googleapis\.com/' and char_length(endpoint) <= 1000),
-  p256dh     text not null check (char_length(p256dh) between 80 and 100),
-  auth       text not null check (char_length(auth) between 16 and 32),
+  p256dh     text not null check (char_length(p256dh) between 80 and 100 and p256dh ~ '^[A-Za-z0-9_-]+=*$'),
+  auth       text not null check (char_length(auth) between 16 and 32 and auth ~ '^[A-Za-z0-9_-]+=*$'),
   user_agent text check (char_length(user_agent) <= 200),
   created_at timestamptz not null default now()
 );
 create index push_subscriptions_family_idx on public.push_subscriptions (family_id);
-create index push_subscriptions_user_idx   on public.push_subscriptions (user_id);
+create index push_subscriptions_user_idx   on public.push_subscriptions (user_id, created_at);
 
 alter table public.push_subscriptions enable row level security;
 create policy push_subscriptions_select on public.push_subscriptions for select to authenticated
@@ -1208,7 +1222,8 @@ create policy push_subscriptions_select on public.push_subscriptions for select 
 create policy push_subscriptions_delete on public.push_subscriptions for delete to authenticated
   using (user_id = (select auth.uid()));
 
--- 同じ端末を別ユーザーが使った場合も endpoint 単位で付け替える
+-- 購読の登録（起動時の再登録も兼ねる upsert）。同じ端末を別ユーザーが使った場合も endpoint 単位で付け替える。
+-- 1 人あたり最大 10 端末（古い購読から消す。購読を作り直し続けても行が増え続けないように）。
 create or replace function public.register_push_subscription(
   p_endpoint text, p_p256dh text, p_auth text, p_user_agent text default null)
 returns void
@@ -1221,16 +1236,23 @@ begin
   if v_uid is null or v_family is null then
     raise exception 'not a family member' using errcode = '42501';
   end if;
+  if p_endpoint is null or p_endpoint !~ '^https://fcm\.googleapis\.com/' then
+    raise exception 'endpoint must be FCM' using errcode = '22023';
+  end if;
   insert into public.push_subscriptions (endpoint, p256dh, auth, user_id, family_id, user_agent)
   values (p_endpoint, p_p256dh, p_auth, v_uid, v_family, left(p_user_agent, 200))
   on conflict (endpoint) do update
     set p256dh = excluded.p256dh, auth = excluded.auth,
         user_id = excluded.user_id, family_id = excluded.family_id,
         user_agent = excluded.user_agent, created_at = now();
+  delete from public.push_subscriptions ps
+   where ps.user_id = v_uid
+     and ps.id not in (select x.id from public.push_subscriptions x
+                        where x.user_id = v_uid order by x.created_at desc, x.id limit 10);
 end
 $$;
 
--- 招待メール削除時に購読も削除する（0001 の関数を置き換え）
+-- 招待メール削除時に購読も削除する（0001 の関数を置き換え。トリガはそのまま）
 create or replace function public.tg_allowed_emails_after_delete()
 returns trigger
 language plpgsql security definer set search_path = ''
@@ -1249,6 +1271,7 @@ $$;
 create policy system_heartbeat_select on public.system_heartbeat for select to authenticated
   using (true);
 
+-- 権限（anon には何も許可しない。authenticated は閲覧・本人の購読の削除だけ）
 revoke all on public.push_subscriptions, public.system_heartbeat from anon, authenticated;
 grant select, delete on public.push_subscriptions to authenticated;
 grant select         on public.system_heartbeat   to authenticated;
@@ -1340,7 +1363,8 @@ PostgREST の URL は `restUrl(base, table, params)` で組み立てる（`param
 | 500 | SERVER_MISCONFIG | 環境変数不足、Gemini の 401/403（キー不正） | 設定に問題があります。管理者に連絡してください |
 | 502 | GEMINI_UNAVAILABLE | Gemini 5xx（1 回リトライ後） | 読み取りサービスが一時的に使えません |
 | 502 | GEMINI_BLOCKED | 安全フィルタ等で応答なし | 読み取れませんでした。手入力してください |
-| 502 | GEMINI_TRUNCATED | 出力上限で途中切れ | 品目が多すぎます。チラシを分けて撮影してください |
+| 502 | GEMINI_TRUNCATED | 出力上限で途中切れ、かつ救済できた品目が 0 件（v1.5。1 件以上読めていれば 200 で返す） | 品目が多すぎて読み取りが途中で止まりました。チラシを半分ずつ撮影してください |
+| 422 | FLYER_IN_TAG_MODE | [P3] 値札・POP モードでチラシの画像（image_kind=flyer）を読み、品目が 0 件 | チラシの画像のようです。「チラシ」を選んで、上下半分ずつ撮って読み取ってください |
 | 502 | PARSE_ERROR | JSON として解釈不能 | 読み取れませんでした。手入力してください |
 | 504 | GEMINI_TIMEOUT | `GEMINI_TIMEOUT_MS` 超過 | 時間内に読み取れませんでした |
 
@@ -1406,16 +1430,17 @@ PostgREST の URL は `restUrl(base, table, params)` で組み立てる（`param
 }
 ```
 - `isPer100g: true` の品目は `priceInclTax` が 100g あたりの価格（量り売り表示）。精肉のパック値札のように重さとパック価格だけが読めた場合は `isPer100g: false`、`packWeightG`・`packPriceInclTax` に値が入り、S09 で量り売りにすると `toPer100` で換算する（7.1）。
-- `flags` の値: `tax_assumed` / `price_missing` / `dates_assumed` / `low_confidence`（confidence < 0.6）/ `unit_unknown`
+- `flags` の値: `tax_assumed` / `price_missing` / `dates_assumed` / `low_confidence`（confidence < 0.6）/ `unit_unknown` /（P3）`duplicate_suspect`
+- [P3] `result.truncated`（boolean）: 出力上限で途中まで切れ、最後まで書かれた品目だけを返したとき true（warnings の先頭に「出力が長すぎて途中で切れたため、読み取れた n件だけを表示しています…」）。値札モードで `imageKind = 'flyer'` のときは warnings にチラシモードの案内を入れる
 - 商品マスタとの照合はクライアント側で行う（クライアントが商品一覧を保持しているため。Function は DB の商品を読まない）。
 
 ### 4.5 `POST /api/push-test` [P3]
 
 リクエスト: `{}`（本文は無視）
-処理: メソッド判定 → `requireMember` → `GET /rest/v1/push_subscriptions?select=id,endpoint,p256dh,auth`（ユーザー JWT＝本人分のみ）→ 各購読へ `{"title":"テスト通知","body":"通知は正しく届いています","url":"/#/settings","tag":"test"}` を送信（送信前に endpoint のホストが `fcm.googleapis.com` であることを再確認）→ 404/410 の購読は `DELETE /rest/v1/push_subscriptions?id=eq.<id>`（本人の行なので RLS で可）。
+処理: メソッド判定 → `requireMember` → VAPID の確認（不備は 500 `SERVER_MISCONFIG`）→ `GET /rest/v1/push_subscriptions?select=id,endpoint,p256dh,auth&user_id=eq.<本人>`（ユーザー JWT＝RLS で本人分のみ。最大 20 件）→ 各購読へ `{"title":"テスト通知","body":"通知は正しく届いています","url":"/#/settings","tag":"test"}` を送信（送信前に endpoint のホストが `fcm.googleapis.com` であることを再確認）→ 404/410 の購読は `DELETE /rest/v1/push_subscriptions?id=eq.<id>`（本人の行なので RLS で可）。
 レスポンス:
 ```json
-{ "ok": true, "results": [ { "endpointHost": "fcm.googleapis.com", "status": 201 } ] }
+{ "ok": true, "results": [ { "endpointHost": "fcm.googleapis.com", "status": 201, "ok": true }, { "endpointHost": "fcm.googleapis.com", "status": 410, "ok": false, "removed": true } ] }
 ```
 購読 0 件は `{ "ok": true, "results": [] }`（クライアントは「この端末は通知未登録です」と表示）。回数制限はクライアント側の 30 秒クールダウンのみ（家族内利用のため。レビュー L-14）。
 
@@ -1429,7 +1454,8 @@ PostgREST の URL は `restUrl(base, table, params)` で組み立てる（`param
    本文 `{"push_notified_at": "<now ISO(Z)>"}`、ヘッダ `Prefer: return=representation`。
 4. [P3] 対象 0 件なら手順 7 へ。
 5. [P3] 対象の `product_id`・`store_id` で `GET products?id=in.(...)&select=id,name,quantity,unit,is_per_100g,category`（通知文面は「商品名＋内容量」）、`GET stores?id=in.(...)&select=id,name`。同様に同一店舗の通常価格 `GET prices?kind=eq.regular&product_id=in.(...)` を取得（割引率表示用）。`GET push_subscriptions?family_id=in.(...)`。`in.(...)` は 100 件ずつ分割。
-6. [P3] 家族ごとに `buildSaleDigest()` で文面を作り、その家族の全購読へ送信（同時 6 本、各 5 秒タイムアウト。endpoint のホストが `fcm.googleapis.com` 以外なら送らない）。404/410 の購読は `DELETE push_subscriptions?id=in.(...)`。
+6. [P3] 家族ごとに `buildSaleDigest()` で文面を作り、その家族の全購読へ送信（同時 6 本、各 5 秒タイムアウト、`TTL: 43200`・`Topic: sale-digest`。endpoint のホストが `fcm.googleapis.com` 以外なら送らない）。404/410（と鍵が壊れていて暗号化できない購読）は `DELETE push_subscriptions?id=in.(...)`。起動から 20 秒を過ぎたら新しい送信を始めない。
+   - v1.5: 実装は `netlify/lib/sale-notify.mjs` の `runSaleNotify`。VAPID の環境変数の不備は**確保より前に**検出して `sale_notify:SERVER_MISCONFIG` とする（確保してから送れないと、その日の通知が失われるため）。個々の Push の一時的な失敗（5xx・通信エラー）は `failed` に数えるだけで `ok` は落とさない（処理自体の失敗＝確保・参照・購読削除の失敗だけを `error` にする）
 7. **[P2] 後片付け**: `DELETE /rest/v1/scan_logs?created_at=lt.<30日前の ISO(Z)>`（`Prefer: return=minimal, count=exact` で件数だけを受け取る）。
 8. `PATCH system_heartbeat?id=eq.1` `{last_result: {ok, features, claimed, families, sent, gone, failed, scanLogsDeleted, ms, error}}`（`ok` はすべての処理が成功したとき true。`error` は失敗した処理名とエラーコードのみ）、同内容を `console.log`。
 9. `return new Response(JSON.stringify(summary))`（Scheduled の戻り値は無視されるがログ確認用）。
@@ -1510,13 +1536,21 @@ PostgREST の URL は `restUrl(base, table, params)` で組み立てる（`param
 - period_start, period_end: チラシ全体の掲載期間。わからなければ null。値札・POP では null。
 - store_name: 画像に店名が書かれていれば。なければ null。
 - image_kind: 値札・POP なら "price_tag"、チラシなら "flyer"、どちらでもなければ "other"（items は空配列）。
+- 出力を短くするため、値が null の項目はキーごと省略してよい。ただし name, is_sale, confidence は必ず出力する。
+- 同じ商品を繰り返し出力しない。
+{MODE_RULES}
 ```
+
+`{MODE_RULES}`（v1.5 で追加。出力が長くなりすぎないよう品目数を制限する）:
+- 値札・POP: `- 値札・POP の写真にチラシ全体が写っている場合は image_kind を "flyer" にし、items は読み取れたものを最大 20 品目までにする。`
+- チラシ: `- チラシは品目が多いため、items は最大 60 品目までにする（それ以上ある場合は、文字がはっきり読めるものを優先する）。` と `- period_start, period_end, store_name は items より先に出力する。`
 
 ### 5.4 出力 JSON スキーマ（`responseSchema`, OpenAPI サブセット）
 
 ```json
 {
   "type": "OBJECT",
+  "propertyOrdering": ["image_kind", "store_name", "period_start", "period_end", "items"],
   "properties": {
     "image_kind":   { "type": "STRING", "enum": ["price_tag", "flyer", "other"] },
     "store_name":   { "type": "STRING", "nullable": true },
@@ -1551,6 +1585,7 @@ PostgREST の URL は `restUrl(base, table, params)` で組み立てる（`param
 }
 ```
 - `unit` は enum にしない（表記ゆれは `scan-parse.js` で吸収する方が頑健）。
+- [P3] `propertyOrdering`: Gemini は既定でキーをアルファベット順（image_kind, items, period_end, …）に出力するため、出力が途中で切れると期間・店名が失われる。items を最後に出させる。モデルが未対応で 400（メッセージに `propertyOrdering`）を返した場合は外して 1 回だけ再試行する（thinking の再試行とは別に 1 回）。
 - v1.1 にあった「スキーマエラー時にスキーマなしで再試行」は削除した（モデル差し替え時にしか効かず RPD を余計に消費するため。レビュー M-7）。モデルを差し替えたら、実画像 1 枚で読み取れることを手動確認する（10.3）。
 
 ### 5.5 応答処理とエラー
@@ -1559,7 +1594,7 @@ PostgREST の URL は `restUrl(base, table, params)` で組み立てる（`param
 - `promptFeedback.blockReason` あり → `GEMINI_BLOCKED`
 - `candidates[0]` なし → `GEMINI_BLOCKED`
 - `finishReason` が `SAFETY` / `RECITATION` / `PROHIBITED_CONTENT` / `BLOCKLIST` / `SPII` → `GEMINI_BLOCKED`
-- `finishReason` が `MAX_TOKENS` → `GEMINI_TRUNCATED`
+- `finishReason` が `MAX_TOKENS` → テキストがあれば `{ ok: true, text, truncated: true }`（v1.5。読めた品目を救済する）、テキストが空なら `GEMINI_TRUNCATED`
 - `candidates[0].content.parts[].text` を連結して返す（`thought: true` の part は除外）
 
 HTTP ステータス対応:
@@ -1577,7 +1612,7 @@ RPD の消費: 1 回の読み取りで Gemini を呼ぶのは原則 1 回だが�
 
 ### 5.6 パース・正規化 `public/js/lib/scan-parse.js` の `parseScanResult(text, { mode, today })`
 
-1. 前後空白と ```` ```json ```` フェンスを除去して `JSON.parse`。失敗 → `PARSE_ERROR`。
+1. 前後空白と ```` ```json ```` フェンスを除去して `JSON.parse`。失敗したら [P3] `salvageJson`（`lib/flyer.js`）で途中で切れた JSON から最後まで書かれたメンバーと items の閉じた要素だけを取り出す。1 件以上取り出せれば続行（`truncated = true`）、0 件なら `truncated` の合図があれば `GEMINI_TRUNCATED`、なければ `PARSE_ERROR`（値札モードで image_kind=flyer だけ読めていれば `FLYER_IN_TAG_MODE`）。引数 `{ truncated }`（Gemini の MAX_TOKENS、デモの sample の truncated）でも切れた扱いにする。
 2. ルートがオブジェクトでない、`items` が配列でない → `PARSE_ERROR`。
 3. 各 item（最大 200 件。超過分は捨てて warning）:
    - `name`: 文字列化・trim・連続空白を 1 つに・80 文字で切り詰め。空なら捨てる。
@@ -1592,8 +1627,9 @@ RPD の消費: 1 回の読み取りで Gemini を呼ぶのは原則 1 回だが�
    - セール期間: item の日付が null ならチラシ期間で補う。それでも null で `mode === 'tag'` かつ `isSale` なら `saleStart = saleEnd = today`＋flag `dates_assumed`。`start > end` なら入れ替えず両方 null。
    - `confidence`: 0〜1 にクランプ、欠落は 0.5。< 0.6 で flag `low_confidence`。
    - `conditions`: 文字列なら 100 文字で切り詰め。
-4. `image_kind === 'other'` かつ items 0 件 → `IMAGE_UNREADABLE`。
-5. 戻り値は 4.4 の `result` 形式（camelCase）。
+4. `image_kind === 'other'` かつ items 0 件 → `IMAGE_UNREADABLE`。[P3] 値札モードで `image_kind === 'flyer'` かつ 0 件 → `FLYER_IN_TAG_MODE`、切れていて 0 件 → `GEMINI_TRUNCATED`。
+4b. [P3] チラシモード（または切れた出力）では `dedupeScanItems` で同じ品目（正規化名＋内容量が同じで同じ価格）をまとめる（モデルの繰り返し出力対策）。同じ品目で価格が違うものは両方残し `duplicate_suspect` を付ける。
+5. 戻り値は 4.4 の `result` 形式（camelCase）。v1.5 で `truncated` を追加。
 
 ### 5.7 クライアント側の画像縮小 `public/js/image.js`
 
@@ -1728,7 +1764,7 @@ expected body   : DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27
 - 解除: `sub.unsubscribe()` → `DELETE push_subscriptions?endpoint=eq.<endpoint>`（endpoint は `URLSearchParams` でエンコードする。レビュー M-4）。
 - `sw.js`:
   - `push`: `event.data?.json()` を試み、失敗時は `{title:'セール情報', body:'新しいセール情報があります', url:'/#/sales'}`。`self.registration.showNotification(title, { body, tag, data: { url }, icon: '/icons/icon-192.png', badge: '/icons/badge-72.png' })` を `event.waitUntil` で必ず実行（`userVisibleOnly: true` の約束として、push を受けたら必ず通知を表示する）。
-  - `notificationclick`: 既存クライアントがあれば `focus()`＋`navigate(url)`、なければ `clients.openWindow(url)`。
+  - `notificationclick`: 既存クライアントがあれば `focus()`＋`navigate(url)`、なければ `clients.openWindow(url)`。v1.5: url は `/#/…` の内部 URL のみ許可（それ以外は `/#/sales`）。制御下にないタブで `navigate` できない場合は `postMessage({type:'navigate'})` で SPA にハッシュを変えさせる。
   - `fetch` ハンドラは置かない（すべてのリクエストはブラウザが直接処理する）。
   - `install` で `skipWaiting()`、`activate` で `clients.claim()`。
 
@@ -1840,7 +1876,7 @@ super-price-app/
 │   ├── migrations/0002_scan.sql     # P2
 │   ├── migrations/0003_push.sql     # P3
 │   ├── seed_family.sql
-│   └── checks/rls_check.sql         # 10.2 の手動確認スクリプト
+│   └── checks/rls_check.sql         # 10.2 の手動確認スクリプト（P2: scan_logs_check.sql、P3: push_check.sql）
 ├── scripts/
 │   ├── gen-vapid.mjs                # P3
 │   └── gen-icons.mjs                # P1
@@ -1870,12 +1906,12 @@ super-price-app/
 │           ├── P1: date.js, tax.js, units.js, unit-price.js, compare.js, normalize.js,
 │           │       validate.js, auth-session.js, rest-url.js, rest-errors.js, format.js
 │           ├── P2: scan-parse.js, image-size.js, quota.js
-│           └── P3: sale.js, heartbeat.js
+│           └── P3: sale.js, heartbeat.js, flyer.js, push-sub.js, b64url.js
 ├── netlify/
 │   ├── functions/ P1: daily-job.mjs   P2: scan.mjs   P3: push-test.mjs
 │   └── lib/ P1: http.mjs, env.mjs, supabase.mjs, daily-job-handler.mjs
 │            P2: gemini.mjs, scan-handler.mjs
-│            P3: b64url.mjs, webpush.mjs, push-test-handler.mjs
+│            P3: b64url.mjs, webpush.mjs, push-test-handler.mjs, sale-notify.mjs
 └── tests/  (*.test.mjs)
 ```
 
@@ -1937,7 +1973,11 @@ super-price-app/
 | `js/lib/date.js` | `todayJst(now)`, `jstMidnightIso(now)`（**UTC の `Z` 形式**で返す。例 `2026-12-07T15:00:00.000Z`）, `isIsoDate`, `addDays`, `diffDays`, `inferYear`, `formatMd`（`12/12(金)`） |
 | `js/lib/rest-url.js` | `buildRestUrl(base, table, params)`（`URLSearchParams` でエンコード）、`withIdOrder(order)`（末尾に `id` を補う） |
 | `js/lib/quota.js` | `quotaWindow(now)` → `{ start, resetsAt }`（太平洋時間 0 時境界。4.4）、`formatResetTimeJst(resetsAt)`（`17:00`） [P2] |
-| `js/lib/heartbeat.js` | `heartbeatStatus(row, now)` → `'ok' | 'stale' | 'failed' | 'unknown'`（6.3） [P3] |
+| `js/lib/heartbeat.js` | `heartbeatStatus(row, now)` → `'ok' | 'stale' | 'failed' | 'unknown'`（6.3）、`describeHeartbeat`（S11 の文言） [P3] |
+| `js/lib/flyer.js` | `salvageJson`（切れた JSON の救済）、`dedupeScanItems`・`itemIdentity`（重複統合）、`mergeFlyerResults`（上下 2 枚のマージ）、`MAX_FLYER_PARTS`=4・`MAX_FLYER_ITEMS_PER_IMAGE`=60 [P3] |
+| `js/lib/push-sub.js` | `isFcmEndpoint`、`subscriptionToRpcArgs`、`pushState`（Functions と共用） [P3] |
+| `js/lib/b64url.js` | base64url ⇔ Uint8Array（ブラウザと Functions で共用。`netlify/lib/b64url.mjs` は再エクスポート） [P3] |
+| `js/views/sales.js` | S10 [P3] |
 | `js/lib/tax.js` | `toInclTax`, `parseYen` |
 | `js/lib/units.js` | 単位定義（入力用 `INPUT_UNITS` = g/kg/ml/L/個/枚/本/袋/パック、保存用 `BASE_UNITS`）、`normalizeUnit(raw)`、`toBaseQuantity`、`formatQuantity`、`sameSize`、`toPer100` |
 | `js/lib/unit-price.js` | `unitPrice(priceInclTax, product)`, `formatUnitPrice` |
@@ -1980,7 +2020,8 @@ super-price-app/
 | `lib/b64url.mjs` | base64url ⇔ Uint8Array |
 | `lib/supabase.mjs` | `requireMember`, `userRest(token)`, `adminRest(key)`, `adminHeaders`（URL は `public/js/lib/rest-url.js` を共用） |
 | `lib/gemini.mjs` | `buildGeminiRequest`（thinking 設定の変換を含む）, `extractGeminiText`, `classifyGemini429`, `callGemini`（5xx の 1 回リトライ・thinking 非対応時の 1 回再試行・タイムアウト） |
-| `lib/webpush.mjs` | 6.5 節 |
+| `lib/webpush.mjs` | 6.5 節（`encryptAes128gcm`, `importVapidKeys`, `createVapidJwt`, `sendWebPush`, `vapidFromEnv`, `mapLimit`） |
+| `lib/sale-notify.mjs` | daily-job の sale_notify（4.6 手順 3〜6）。`runSaleNotify`, `groupDigestItems` [P3] |
 | `lib/scan-handler.mjs` | `createScanHandler(deps)` |
 | `lib/push-test-handler.mjs` | `createPushTestHandler(deps)` |
 | `lib/daily-job-handler.mjs` | `createDailyJobHandler(deps)` |
@@ -2004,6 +2045,7 @@ Supabase の SQL を実行する前でも UI を試せるよう、ログイン�
 - artifact の制約への対応: Service Worker を登録しない、外部への通信をしない（`fetch` は呼ばない）、`alert/confirm/prompt` を使わない（`<dialog>` の自前ダイアログ）、パスは相対（`css/app.css`, `js/demo/demo-main.js`）。画面上部に「デモ版：データはこの端末だけに保存されます」を表示する。
 - 公開に必要なファイルは `node scripts/demo-files.mjs` で一覧でき、`--out <dir>` で `demo.html` を `index.html` としてコピーできる。
 - **artifact で画像読み取りを使うには、公開後にページの capability として `{"sample": {"images": true}}` を宣言する**（宣言がないと `claude.use("sample")` は null を返し、「サンプルの読み取り結果で試す」だけになる。レビュー P2 M-6）。`demo-files.mjs` の出力と `FILES.txt` にも記載する。
+- [P3] デモの `FEATURES` は `['scan','flyer','sales']`。サンプルデータには開催中セール（ハナコの登録＝新着）と開催予定のセールを含み、起動直後にタブのバッジと S03 の新着バナーが出る（保存データの版 `DB_VERSION` を 2 にし、古い保存データは作り直す）。チラシの読み取りは `modelTier: "default"` で `sample(prompt, { images, modelTier })` を呼び、戻り値 `{ text, truncated }` を本番と同じ `parseScanResult(text, { truncated })` に通す（途中で切れても読めた品目を救済）。`sample` が関数でない環境では `sample.json`（default）を使う。sample が使えない場合は「サンプルのチラシ（上半分）で試す」→「（下半分）を追加」でマージ・確認・登録・セール一覧への反映まで試せる。Web Push は artifact で Service Worker を使えないため `push` を渡さず、S11 は「デモ版では通知は試せません（本番で利用可）」だけを表示する。稼働状況はデモ用の値（直近の 07:00 JST に成功）。
 - 本番サイトでは `netlify.toml` のリダイレクトで `/demo.html`・`/demo` をトップへ転送し、`/js/demo/*` は 404 にする（家族が誤ってデモを開かないため。レビュー P2 L-9）。
 - 自動確認: `tests/demo-local-repo.test.mjs`（localStorage モックで CRUD・save_prices・merge・比較が P1 と同じ結果、sample scanner の呼び出し方とエラー処理）、`tests/demo-static.test.mjs`（上の制約の静的検査）。ブラウザでの確認は `scripts/demo-screenshots.mjs`（Playwright を環境から読み込む。依存には加えない）。
 
@@ -2062,6 +2104,8 @@ Supabase の SQL を実行する前でも UI を試せるよう、ログイン�
 | P3 | `tests/sale.test.mjs` | lib/sale.js, lib/heartbeat.js | `saleStatus` 境界（開始日・終了日当日は active）、`isNotifiable`、`unseenCount`（自分の登録は除外）、`buildSaleDigest`（並び順、量り売りの `円/100g` 表記、`ほか n件`、3000 バイト制限、0 件）、`heartbeatStatus`（48 時間境界、ok=false、行なし） |
 | P3 | `tests/webpush.test.mjs` | netlify/lib/webpush.mjs, b64url.mjs | **RFC 8291 付録 A テストベクタと完全一致**、ランダム鍵での暗号化が復号可能（テスト内で受信側処理を WebCrypto で実装して往復確認）、VAPID JWT のヘッダ/クレーム/exp、公開鍵で `crypto.subtle.verify` が true、404/410 で `gone: true` |
 | P3 | `tests/push-test-handler.test.mjs` | netlify/lib/push-test-handler.mjs | 購読 0 件で `results: []`、本人分のみを GET する（ユーザー JWT で問い合わせる）、410 の購読を DELETE、FCM 以外の endpoint は送信しない（レビュー L-16） |
+| P3 | `tests/flyer.test.mjs` | lib/flyer.js, scan-parse.js, scan-review.js, image-size.js, scan-handler.mjs | 切れた JSON の救済（書きかけの品目を捨てる・期間を残す）、`truncated` の警告、0 件なら `GEMINI_TRUNCATED`、値札モードのチラシ（警告・`FLYER_IN_TAG_MODE`）、重複統合と `duplicate_suspect`、上下 2 枚のマージ（重なり・期間の継承・食い違いの警告・200 件上限）、チラシ期間の一括反映・`appendFlyerPart`、小さい画像の警告、/api/scan が MAX_TOKENS でも 200 |
+| P3 | `tests/push-client.test.mjs` | api/repo.js, api/functions.js, state.js | 購読の RPC・削除 URL のエンコード、`mark_sales_seen`、稼働状況が読めなくても他の読み込みを止めない、`/api/push-test` の呼び出し |
 
 テスト用ヘルパ: `tests/helpers/mock-fetch.mjs`（URL・メソッドでルーティングし、呼び出し履歴を記録する簡易モック）。
 
@@ -2144,6 +2188,8 @@ P3:
 14. 通知: Android Chrome（ブラウザタブとインストール済み PWA の両方）で購読 → テスト通知 → daily-job を手動実行 → ダイジェスト受信 → タップで S10。同日 2 回実行しても 2 通目が来ない
 15. アプリ内バッジ: 他メンバーがセール登録 → 自分のタブにバッジ → S10 表示で消える
 16. 停止監視: `system_heartbeat.last_run_at` を SQL で 3 日前に書き換える → S03 に警告バナー、S11 で赤字表示
+17. [v1.5] チラシ全体（40 品目以上・文字が小さい）を 1 枚で読んだ場合に、エラーにならず読めた分と「途中で切れた」警告が出ること、値札モードで読んだ場合に「チラシで読み直す」が出ること。縮小前の短辺が 800px 未満の写真で警告が出ること
+18. [v1.5] `supabase/checks/push_check.sql` の結果がすべて OK
 
 ---
 
@@ -2224,7 +2270,7 @@ node scripts/gen-vapid.mjs
 # VAPID_PUBLIC_KEY=B....（65バイト, base64url）
 # VAPID_PRIVATE_KEY=....（32バイト, base64url）
 ```
-公開鍵は `public/js/config.js` と Netlify 環境変数の両方に、秘密鍵は Netlify 環境変数のみに設定。鍵を作り直すと既存購読は無効になる（各端末で通知を再有効化）。
+公開鍵は `public/js/config.js` と Netlify 環境変数の両方に、秘密鍵は Netlify 環境変数のみに設定。`VAPID_SUBJECT` は `mailto:<連絡先>`（または `https://…`）。3 つのどれかが無い・組が合わない場合、daily-job は heartbeat と掃除だけを行い `last_result.error = 'sale_notify:SERVER_MISCONFIG'`（S11 に失敗として表示）、push-test は 500 `SERVER_MISCONFIG`。鍵を作り直すと既存購読は無効になる（各端末で通知を再有効化）。
 
 ### 12.3 アプリ設定と GitHub
 1. `public/js/config.js` に `SUPABASE_URL`、`SUPABASE_ANON_KEY`（publishable キー）、`VAPID_PUBLIC_KEY`（P3 から）、`APP_VERSION`、`FEATURES`（P1 `[]` / P2 `['scan']` / P3 `['scan','flyer','sales']`）を記入。
@@ -2346,3 +2392,32 @@ node scripts/gen-vapid.mjs
 | L-7 | 使い切った状態がリセットまで端末に残る | 採用 | 「それでも試す」で保存した残り回数を消して 1 回送れる（サーバーの usage で上書き） |
 | L-8 | daily-job が削除した行をすべて返す | 採用 | `return=minimal, count=exact` の Content-Range で件数のみ |
 | L-9 | 本番で `/js/demo/*` が配信される | 採用 | `netlify.toml` で 404 |
+
+---
+
+## 16. P3 実装での判断（v1.5。設計書 v1.4 と異なる点・追加した点）
+
+| # | 項目 | 判断 | 理由 |
+|---|---|---|---|
+| 1 | チラシ全体を 1 枚で読んでエラーになった件（ユーザー報告） | 出力トークン上限（`maxOutputTokens` 16384）は**変えず**、(a) MAX_TOKENS でもテキストがあれば返し、`salvageJson` で最後まで書かれた品目だけを救済（0 件のときだけ `GEMINI_TRUNCATED`）、(b) プロンプトで null の省略・繰り返し禁止・品目数の上限（チラシ 60/枚、値札モード 20）、(c) `propertyOrdering` で期間・店名を items より先に出させる、(d) チラシは上下 2 回撮影してマージ、(e) 繰り返し出力の重複統合 | 上限は thinking トークンを含むため下げると M-2 の問題が再発し、上げても同期 Function の 50 秒の時間予算に収まらない（Flash Lite の出力速度で 16384 トークンは 40 秒前後）。救済・上限・分割の組合せの方が確実。原因が時間切れ（`GEMINI_TIMEOUT`）だった場合はストリーミングでないと救済できない（未対応。下の未確認事項） |
+| 2 | 値札モードにチラシの画像 | 品目があれば確認画面へ進む前に [チラシで読み直す] / [このまま確認する] を選ばせる（結果は捨てない）。0 件なら新しいエラー `FLYER_IN_TAG_MODE`（422、再試行ボタンなし、[チラシで読み直す] あり） | 読み取り回数は消費済みなので、読めた分は使えるようにする。同じモードでの「もう一度」は同じ結果になる |
+| 3 | 小さすぎる画像 | 短辺 チラシ 800px・値札 400px 未満で警告（S08 のプレビューと確認画面の warnings）。読み取りは止めない | 例示の 800px はチラシ基準。値札は近接撮影なので 400px とした |
+| 4 | 上下 2 回撮影 | `scan.review` を v2 にし（`result.parts`, `period`）、2 枚目は 1 枚目にマージ。最大 4 枚。店舗は 1 枚目に固定。2 枚目に独自の期間があればその品目の期間は変えず、食い違いを警告 | 「2 回」が基本だが、大判チラシや撮り直しの余地を残す。別コーナーの期間の可能性があるため自動で上書きしない |
+| 5 | 重複統合の基準 | 正規化名（`nameKey`）＋内容量＋量り売りフラグ＋価格（価格がなければパック表示・条件）が同じなら 1 件に。同じ品目で価格違いは両方残し `duplicate_suspect` | 上下の重なりは同じ価格で読まれる。価格違いは誤読か別商品か判断できないため利用者に任せる |
+| 6 | チラシ期間の一括修正 | 品目ごとに「チラシ期間に連動」（`periodLinked`）を持ち、ヘッダの期間変更は連動品目だけに反映。[全品目に適用] で全品目をそろえる | 品目別の期間（「火曜限定」等）を一括変更で潰さない |
+| 7 | `scan-parse` の戻り値 | `result.truncated` を追加（P2 の 4.4 形式に 1 項目追加） | クライアントで警告・案内を出すため |
+| 8 | daily-job の sale_notify | `netlify/lib/sale-notify.mjs` に分離。VAPID の不備は確保の前に検出。個々の Push の一時失敗は `failed` に数えるだけで `ok=false` にしない。FCM 以外（DB の CHECK で本来存在しない）は送らず数えない。`TTL` 12 時間・`Topic: sale-digest` | 確保後に送れないと at-most-once のためその日の通知が消える。端末 1 台の一時失敗で S03 の停止警告が出るのは過剰 |
+| 9 | 0003 の追加 | `register_push_subscription` で FCM 以外を明示的に拒否（22023）、1 人 10 端末まで（古い順に削除）、p256dh/auth を base64url の文字種に制限 | 権限は最小のまま（購読は select/delete のみ・登録は RPC）。購読を作り直し続けても行が増え続けないように |
+| 10 | 停止監視の判定順 | `unknown`（行なし・未実行・0003 未実行で読めない）→ `stale`（48 時間以上）→ `failed` → `ok`。`unknown` は S03 に警告を出さない | 止まっている方が重大。0003 未実行の間に誤警告を出さない |
+| 11 | 未読判定 | `last_seen_sales_at` が null なら未終了の他人の登録をすべて未読（DB では既定 now() なので実際はデモのみ） | — |
+| 12 | S10 の `最安` | 開催中は今日の全店舗の有効価格と、開催予定は開始日時点の有効価格（そのセール自身を含む）と比較 | 予定のセールを今日の価格と比べると誤解を招く |
+| 13 | 共有ロジックの置き場 | base64url と購読の検証を `public/js/lib/b64url.js`・`push-sub.js` に置き、Functions から import（`netlify/lib/b64url.mjs` は再エクスポート）。通知状態の文言は `views/settings.js` に置く | ブラウザと Functions で同じ検証を使う。`push-sub.js` は FCM の URL を含み、デモの静的検査（URL を含まない）に掛かるため文言はビュー側へ |
+| 14 | デモのチラシ読み取り | `sample(...)`（`{text, truncated}`）を最初から使い、`sample.json` は `sample` が関数でない環境だけのフォールバック | 「json で失敗したら raw で再実行」は、切れやすい長いチラシほど 2 回呼ぶことになり遅く回数も食う。raw なら 1 回で救済できる |
+| 15 | sw.js | 通知タップ先は `/#/…` の内部 URL に限定。navigate できないタブは postMessage で SPA に移動させる | ペイロードの URL を信用しない |
+| 16 | タブのアイコン | セールは「%」 | 既存タブと同じく文字のアイコン |
+
+未確認事項（開発環境から確認できないもの）:
+- Gemini の `propertyOrdering` の対応状況（未対応で 400 の場合は外して 1 回再試行する実装）と、プロンプトの品目数上限・null 省略が実際のチラシでどの程度守られるか（10.3 の 17 で確認）。
+- 40 品目以上のチラシで Flash Lite が 50 秒の予算内に収まるか。`GEMINI_TIMEOUT` になる場合はストリーミング（`streamGenerateContent`）で途中まで受け取る方式が必要（未実装）。
+- FCM への実送信・Android 実機での通知表示とタップ遷移（`webpush.test.mjs` は RFC 8291 のテストベクタと往復復号で検証済み）。
+- artifact の `sample(...)` の戻り値の形（`{text, truncated}` を前提。文字列が返る場合にも対応）。

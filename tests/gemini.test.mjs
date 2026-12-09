@@ -58,15 +58,17 @@ test('デモ用のスキーマ説明はスキーマ JSON を含む', () => {
 });
 
 test('extractGeminiText: 各 finishReason', () => {
-  assert.deepEqual(extractGeminiText(okBody('{"a":1}')), { ok: true, text: '{"a":1}' });
-  assert.deepEqual(extractGeminiText({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'think', thought: true }, { text: '{"a"' }, { text: ':1}' }] } }] }), { ok: true, text: '{"a":1}' });
+  assert.deepEqual(extractGeminiText(okBody('{"a":1}')), { ok: true, text: '{"a":1}', truncated: false });
+  assert.deepEqual(extractGeminiText({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'think', thought: true }, { text: '{"a"' }, { text: ':1}' }] } }] }), { ok: true, text: '{"a":1}', truncated: false });
   assert.deepEqual(extractGeminiText({ promptFeedback: { blockReason: 'SAFETY' } }), { ok: false, code: 'GEMINI_BLOCKED' });
   assert.deepEqual(extractGeminiText({ candidates: [] }), { ok: false, code: 'GEMINI_BLOCKED' });
   assert.deepEqual(extractGeminiText(null), { ok: false, code: 'GEMINI_BLOCKED' });
   for (const r of ['SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII']) {
     assert.deepEqual(extractGeminiText(okBody('{}', { finishReason: r })), { ok: false, code: 'GEMINI_BLOCKED' }, r);
   }
-  assert.deepEqual(extractGeminiText(okBody('{"items":[', { finishReason: 'MAX_TOKENS' })), { ok: false, code: 'GEMINI_TRUNCATED' });
+  // [P3] 出力上限で止まってもテキストがあれば返す（読めた品目を救済する）。テキストが空なら GEMINI_TRUNCATED
+  assert.deepEqual(extractGeminiText(okBody('{"items":[', { finishReason: 'MAX_TOKENS' })), { ok: true, text: '{"items":[', truncated: true });
+  assert.deepEqual(extractGeminiText({ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: 'x', thought: true }] } }] }), { ok: false, code: 'GEMINI_TRUNCATED' });
   assert.deepEqual(extractGeminiText({ candidates: [{ finishReason: 'STOP', content: { parts: [] } }] }), { ok: false, code: 'GEMINI_BLOCKED' });
 });
 
@@ -92,7 +94,7 @@ function call(fetch, extra = {}) {
 test('callGemini: API キーはヘッダのみ（URL・本文に含めない）、モデル名が URL に反映', async () => {
   const f = createMockFetch([{ method: 'POST', url: /generativelanguage/, respond: () => ({ status: 200, body: okBody('{"items":[]}') }) }]);
   const { r } = await call(f, { model: 'gemini-x-test' });
-  assert.deepEqual(r, { ok: true, text: '{"items":[]}', attempts: 1 });
+  assert.deepEqual(r, { ok: true, text: '{"items":[]}', truncated: false, attempts: 1 });
   const c = f.calls[0];
   assert.equal(c.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-x-test:generateContent');
   assert.equal(c.headers['x-goog-api-key'], 'AIza-SECRET');
@@ -184,8 +186,46 @@ test('callGemini: タイムアウト → GEMINI_TIMEOUT、通信エラー → GE
   assert.equal(r3.code, 'GEMINI_TIMEOUT');
 });
 
-test('callGemini: 200 でも中身がブロック・途切れならそのコード', async () => {
+test('callGemini: 200 でも中身がブロックならそのコード、途切れは truncated で返す（P3）', async () => {
   const f = createMockFetch([{ method: 'POST', url: /generativelanguage/, respond: () => ({ status: 200, body: okBody('{', { finishReason: 'MAX_TOKENS' }) }) }]);
   const { r } = await call(f);
-  assert.deepEqual(r, { ok: false, status: 502, code: 'GEMINI_TRUNCATED', attempts: 1 });
+  assert.deepEqual(r, { ok: true, text: '{', truncated: true, attempts: 1 });
+  const f2 = createMockFetch([{ method: 'POST', url: /generativelanguage/, respond: () => ({ status: 200, body: okBody('{}', { finishReason: 'SAFETY' }) }) }]);
+  assert.deepEqual((await call(f2)).r, { ok: false, status: 502, code: 'GEMINI_BLOCKED', attempts: 1 });
+});
+
+test('[P3] スキーマは items を最後に出させる（propertyOrdering）。未対応の 400 なら外して 1 回だけ再試行', async () => {
+  assert.deepEqual(RESPONSE_SCHEMA.propertyOrdering, ['image_kind', 'store_name', 'period_start', 'period_end', 'items']);
+  assert.deepEqual(Object.keys(RESPONSE_SCHEMA.properties).sort(), [...RESPONSE_SCHEMA.propertyOrdering].sort());
+  let n = 0;
+  const f = createMockFetch([{
+    method: 'POST', url: /generativelanguage/,
+    respond: () => (n++ === 0 ? { status: 400, body: { error: { message: 'Invalid JSON payload received. Unknown name "propertyOrdering"' } } } : { status: 200, body: okBody('{"items":[]}') }),
+  }]);
+  const { r } = await call(f);
+  assert.equal(r.ok, true);
+  assert.equal(r.attempts, 2);
+  assert.ok(f.calls[0].json.generationConfig.responseSchema.propertyOrdering);
+  assert.equal(f.calls[1].json.generationConfig.responseSchema.propertyOrdering, undefined);
+  assert.ok(f.calls[1].json.generationConfig.thinkingConfig, 'thinking は外さない');
+  // 2 回目も 400 なら IMAGE_UNREADABLE（無限に再試行しない）
+  const f2 = createMockFetch([{ method: 'POST', url: /generativelanguage/, respond: () => ({ status: 400, body: { error: { message: 'propertyOrdering' } } }) }]);
+  const r2 = (await call(f2)).r;
+  assert.equal(r2.code, 'IMAGE_UNREADABLE');
+  assert.equal(r2.attempts, 2);
+});
+
+test('[P3] プロンプト: null 省略・繰り返し禁止・品目数の上限（チラシ 60・値札 20）・期間を先に', () => {
+  const flyer = buildUserPrompt('flyer', '2026-12-09');
+  const tagP = buildUserPrompt('tag', '2026-12-09');
+  for (const p of [flyer, tagP]) {
+    assert.ok(p.includes('値が null の項目はキーごと省略してよい'));
+    assert.ok(p.includes('name, is_sale, confidence は必ず出力する'));
+    assert.ok(p.includes('同じ商品を繰り返し出力しない'));
+  }
+  assert.ok(flyer.includes('最大 60 品目'));
+  assert.ok(flyer.includes('items より先に出力する'));
+  assert.ok(!flyer.includes('最大 20 品目'));
+  assert.ok(tagP.includes('image_kind を "flyer" にし'));
+  assert.ok(tagP.includes('最大 20 品目'));
 });

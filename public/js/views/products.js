@@ -5,6 +5,7 @@ import { nameKey, displayName } from '../lib/normalize.js';
 import { productBest, OTHER_CATEGORY } from '../lib/compare.js';
 import { unitPriceLabel } from '../lib/unit-price.js';
 import { formatPrice } from '../lib/format.js';
+import { heartbeatAlert } from '../lib/heartbeat.js';
 
 // 画面を離れても検索条件を保持する
 const view = { q: '', category: '', sort: 'name' };
@@ -27,6 +28,21 @@ export function render(container, params, ctx) {
   const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'カテゴリ' });
   const compareBox = h('div', { class: 'compare-link' });
   const list = h('ul', { class: 'list product-list' });
+  const banners = h('div', { class: 'banners' });
+
+  // [P3] 新着セールのバナーと、毎日のジョブの停止警告（6.3・M-8）
+  function renderBanners() {
+    if (!ctx.features.has('sales')) return;
+    const n = ctx.unseenSales();
+    replace(banners,
+      heartbeatAlert(state.data.heartbeat, new Date())
+        ? h('a', { class: 'banner danger', href: '#/settings', role: 'alert' },
+          '毎日の自動処理が止まっています。設定 > 稼働状況 を確認してください')
+        : null,
+      n > 0
+        ? h('a', { class: 'banner sale', href: '#/sales' }, h('span', null, `新しいセール ${n}件`), h('span', { class: 'chev' }, '›'))
+        : null);
+  }
 
   function renderChips() {
     const cats = state.categories();
@@ -111,13 +127,16 @@ export function render(container, params, ctx) {
 
   replace(container,
     h('section', null,
+      banners,
       h('div', { class: 'toolbar' }, search, sortSel),
       chips,
       compareBox,
       list));
+  renderBanners();
   renderChips();
   renderList();
   const unsub = state.subscribe(() => {
+    renderBanners();
     renderChips();
     renderList();
   });

@@ -104,8 +104,11 @@ export function createScanHandler(deps) {
       });
     let outcome;
     if (g.ok) {
-      const p = parseScanResult(g.text, { mode, today });
-      outcome = p.ok ? { ok: true, result: p.result } : { ok: false, status: p.code === 'IMAGE_UNREADABLE' ? 422 : 502, code: p.code };
+      // 出力上限で切れていても、読めた品目だけを返す（P3。0 件なら GEMINI_TRUNCATED）
+      const p = parseScanResult(g.text, { mode, today, truncated: g.truncated });
+      outcome = p.ok
+        ? { ok: true, result: p.result }
+        : { ok: false, status: p.code === 'IMAGE_UNREADABLE' || p.code === 'FLYER_IN_TAG_MODE' ? 422 : 502, code: p.code };
     } else {
       outcome = g;
     }
@@ -128,7 +131,7 @@ export function createScanHandler(deps) {
       const headers = outcome.retryAfter ? { 'Retry-After': String(outcome.retryAfter) } : {};
       return errorResponse(outcome.status, outcome.code, SCAN_MESSAGES[outcome.code], { usage }, headers);
     }
-    log.log?.(`scan: ok ${ms}ms items=${outcome.result.items.length} attempts=${g.attempts}`);
+    log.log?.(`scan: ok ${ms}ms items=${outcome.result.items.length}${outcome.result.truncated ? ' truncated' : ''} attempts=${g.attempts}`);
     return json(200, { ok: true, result: outcome.result, usage, model });
   }, { log });
 }
