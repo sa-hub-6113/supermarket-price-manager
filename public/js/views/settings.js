@@ -93,8 +93,11 @@ function notifyCard(ctx) {
       } else {
         const ok = results.filter((r) => r.ok).length;
         const removed = results.filter((r) => r.removed).length;
-        replace(result, h('p', { class: ok ? 'muted' : 'error-text' },
-          `${results.length}台に送信: 成功 ${ok}台${removed ? `・無効になった登録を ${removed}件削除` : ''}。届かない場合は、端末の通知設定（Chrome の通知）を確認してください`));
+        const rejected = results.filter((r) => r.rejected).length;
+        replace(result,
+          h('p', { class: ok ? 'muted' : 'error-text' },
+            `${results.length}台に送信: 成功 ${ok}台${removed ? `・無効になった登録を ${removed}件削除` : ''}。届かない場合は、端末の通知設定（Chrome の通知）を確認してください`),
+          rejected ? h('p', { class: 'error-text' }, `${rejected}台は通知サービスに拒否されました（VAPID の鍵が合っていません）。管理者は鍵の設定を確認してください。各端末では「通知を止める」→「通知を有効にする」で登録し直せます`) : null);
       }
     } catch (e) {
       replace(result, h('p', { class: 'error-text' }, e?.userMessage || 'テスト通知を送れませんでした'));
@@ -190,7 +193,7 @@ export function render(container, params, ctx) {
     h('ul', { class: 'list menu' },
       h('li', null, h('a', { class: 'row', href: '#/stores' }, h('span', { class: 'row-title' }, '店舗管理'), h('span', { class: 'chev' }, '›'))),
       h('li', null, h('a', { class: 'row', href: '#/family' }, h('span', { class: 'row-title' }, '家族管理'), h('span', { class: 'chev' }, '›')))),
-    ctx.demo ? null : h('button', { type: 'button', class: 'btn secondary block', onClick: (e) => withBusy(e.currentTarget, () => ctx.auth.signOut()) }, 'ログアウト'),
+    ctx.demo ? null : h('button', { type: 'button', class: 'btn secondary block', onClick: (e) => withBusy(e.currentTarget, () => ctx.signOut()) }, 'ログアウト'),
     h('p', { class: 'muted center' }, `バージョン ${ctx.config.APP_VERSION}`));
   return () => notify?.cleanup();
 }

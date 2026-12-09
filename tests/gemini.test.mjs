@@ -229,3 +229,20 @@ test('[P3] プロンプト: null 省略・繰り返し禁止・品目数の上�
   assert.ok(tagP.includes('image_kind を "flyer" にし'));
   assert.ok(tagP.includes('最大 20 品目'));
 });
+
+test('[L-13] チラシは既定で thinkingLevel minimal（出力と時間に回す）。未対応の 400 なら thinking を外して再試行', async () => {
+  assert.deepEqual(thinkingConfigFor('gemini-3.5-flash-lite', 'low', 'flyer'), { thinkingLevel: 'minimal' });
+  assert.deepEqual(thinkingConfigFor('gemini-3.5-flash-lite', 'low', 'tag'), { thinkingLevel: 'low' });
+  assert.deepEqual(thinkingConfigFor('gemini-2.5-flash', 'low', 'flyer'), { thinkingBudget: 0 });
+  assert.deepEqual(thinkingConfigFor('gemini-3.5-flash-lite', '256', 'flyer'), { thinkingBudget: 256 });
+  assert.equal(thinkingConfigFor('gemini-3.5-flash-lite', 'off', 'flyer'), null);
+  let n = 0;
+  const f = createMockFetch([{
+    method: 'POST', url: /generativelanguage/,
+    respond: () => (n++ === 0 ? { status: 400, body: { error: { message: 'thinking_level minimal is not supported' } } } : { status: 200, body: okBody('{"items":[]}') }),
+  }]);
+  const { r } = await call(f, { mode: 'flyer' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(f.calls[0].json.generationConfig.thinkingConfig, { thinkingLevel: 'minimal' });
+  assert.equal(f.calls[1].json.generationConfig.thinkingConfig, undefined);
+});

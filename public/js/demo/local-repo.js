@@ -345,10 +345,15 @@ export function createLocalRepo(deps) {
     },
 
     // --- セール・稼働状況（P3） ---
-    /** rpc/mark_sales_seen と同じ（自分の last_seen_sales_at を今にする） */
-    async markSalesSeen() {
+    /** rpc/mark_sales_seen と同じ（seenAt まで既読。未来は今に切り詰め、時刻は戻さない） */
+    async markSalesSeen(seenAt) {
       const m = load().members.find((x) => x.user_id === me());
-      if (m) m.last_seen_sales_at = ts();
+      if (m) {
+        const t = now().getTime();
+        const want = Number.isFinite(Date.parse(seenAt ?? '')) ? Math.min(t, Date.parse(seenAt)) : t;
+        const cur = Date.parse(m.last_seen_sales_at ?? '');
+        if (!Number.isFinite(cur) || want > cur) m.last_seen_sales_at = new Date(want).toISOString();
+      }
       save();
     },
     /** 稼働状況（デモ用の値: 直近の 07:00 JST に成功した扱い） */

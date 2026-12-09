@@ -55,3 +55,16 @@ export function pushState({ supported, configured, permission, subscribed }) {
   if (permission === 'granted') return subscribed ? 'subscribed' : 'granted';
   return 'default';
 }
+
+/**
+ * 購読が作られたときの applicationServerKey（ArrayBuffer 等）が、今の VAPID 公開鍵（バイト列）と同じか。
+ * 鍵を作り直すと古い購読は FCM に 403 で拒否されるので、違えば作り直す（レビュー P3 M-1）。不明（null）は同じとみなす
+ */
+export function sameServerKey(subscriptionKey, configKeyBytes) {
+  if (!subscriptionKey) return true;
+  const a = subscriptionKey instanceof Uint8Array ? subscriptionKey : new Uint8Array(subscriptionKey);
+  const b = configKeyBytes;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}

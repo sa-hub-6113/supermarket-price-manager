@@ -117,9 +117,12 @@ export function createRepo(rest) {
     },
 
     // --- セール・通知・稼働状況（P3） ---
-    /** セール一覧を見たことを記録（未読バッジを消す） */
-    markSalesSeen() {
-      return rest.rpc('mark_sales_seen', {});
+    /**
+     * セール一覧を見たことを記録（未読バッジを消す）。seenAt = 一覧に読み込んだ時点（それ以降の登録は未読のまま。レビュー P3 L-7）
+     * @param {string} [seenAt] ISO（Z 形式）。未指定ならサーバーの now()
+     */
+    markSalesSeen(seenAt) {
+      return rest.rpc('mark_sales_seen', seenAt ? { p_seen_at: seenAt } : {});
     },
     /** 毎日のジョブの最終実行記録（0003 未実行・権限なしは呼び出し側で null 扱い） */
     async getHeartbeat() {

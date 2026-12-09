@@ -339,3 +339,61 @@ test('Gemini の 401/403（キー不正）→ 500 SERVER_MISCONFIG', async () =>
   assert.equal(r.body.error.code, 'SERVER_MISCONFIG');
   assert.equal(r.body.error.message, '設定に問題があります。管理者に連絡してください');
 });
+
+// ---------------- レビュー P3 M-4: チラシの別枠の上限 ----------------
+function flyerRoutes({ count = 3, flyer = 0, gemini = () => geminiOk() } = {}) {
+  const st = { count, flyer, calls: [] };
+  return Object.assign(createMockFetch([
+    { method: 'GET', url: 'https://p.supabase.co/auth/v1/user', respond: () => ({ status: 200, body: { id: UID } }) },
+    { method: 'GET', url: /\/rest\/v1\/family_members/, respond: () => ({ status: 200, body: [{ family_id: 'fam1', role: 'member' }] }) },
+    {
+      method: 'POST', url: /\/rest\/v1\/rpc\/scan_reserve$/,
+      respond: (c) => {
+        st.calls.push(c.json);
+        const { p_limit: limit, p_flyer_limit: fl } = c.json;
+        if (st.count >= limit) return { status: 200, body: { ok: false, reason: 'total', count: st.count, flyer_count: st.flyer } };
+        if (st.flyer >= fl) return { status: 200, body: { ok: false, reason: 'flyer', count: st.count, flyer_count: st.flyer } };
+        st.count++; st.flyer++;
+        return { status: 200, body: { ok: true, id: 'rf', count: st.count, flyer_count: st.flyer } };
+      },
+    },
+    { method: 'POST', url: /\/rest\/v1\/rpc\/scan_finish$/, respond: () => ({ status: 204 }) },
+    { method: 'POST', url: /generativelanguage\.googleapis\.com/, respond: (c) => gemini(c) },
+  ]), { st });
+}
+const flyerBody = { mode: 'flyer', image: { mimeType: 'image/jpeg', data: IMG } };
+
+test('[M-4] チラシは p_flyer_limit（既定 20、FLYER_DAILY_LIMIT で変更）付きで予約し、usage.flyer を返す', async () => {
+  const f = flyerRoutes({ count: 10, flyer: 4 });
+  const r = await run(f, flyerBody);
+  assert.equal(r.status, 200);
+  assert.equal(f.st.calls[0].p_flyer_limit, 20);
+  assert.equal(f.st.calls[0].p_limit, 100);
+  assert.deepEqual(r.body.usage, { count: 11, limit: 100, remaining: 89, resetsAt: '2026-12-09T08:00:00.000Z', flyer: { count: 5, limit: 20, remaining: 15 } });
+  const f2 = flyerRoutes({ flyer: 0 });
+  await run(f2, flyerBody, { e: { ...env, FLYER_DAILY_LIMIT: '6' } });
+  assert.equal(f2.st.calls[0].p_flyer_limit, 6);
+  // 値札は従来の 4 引数のまま
+  const f3 = routes();
+  await run(f3);
+  assert.equal(reserveCalls(f3)[0].json.p_flyer_limit, undefined);
+});
+
+test('[M-4] チラシの別枠を使い切ると 429 FLYER_DAILY_LIMIT（Gemini を呼ばない）。家族合計が先なら DAILY_LIMIT', async () => {
+  const f = flyerRoutes({ count: 30, flyer: 20 });
+  const r = await run(f, flyerBody);
+  assert.equal(r.status, 429);
+  assert.equal(r.body.error.code, 'FLYER_DAILY_LIMIT');
+  assert.deepEqual(r.body.usage.flyer, { count: 20, limit: 20, remaining: 0 });
+  assert.equal(r.body.usage.remaining, 70);
+  assert.ok(!calledGemini(f));
+  const r2 = await run(flyerRoutes({ count: 100, flyer: 3 }), flyerBody);
+  assert.equal(r2.body.error.code, 'DAILY_LIMIT');
+  // 0003 の 5 引数版がない（flyer_count が返らない）→ 502
+  const f4 = createMockFetch([
+    { method: 'GET', url: /auth\/v1\/user/, respond: () => ({ status: 200, body: { id: UID } }) },
+    { method: 'GET', url: /family_members/, respond: () => ({ status: 200, body: [{ family_id: 'f', role: 'member' }] }) },
+    { method: 'POST', url: /scan_reserve$/, respond: () => ({ status: 200, body: { ok: true, id: 'x', count: 1 } }) },
+  ]);
+  assert.equal((await run(f4, flyerBody)).body.error.code, 'UPSTREAM_ERROR');
+});

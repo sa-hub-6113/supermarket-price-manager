@@ -178,6 +178,9 @@ export function truncatedWarning(n) {
 /** 値札・POP モードでチラシが読まれたときの案内（P3） */
 export const FLYER_IN_TAG_WARNING = 'チラシの画像のようです。チラシは「チラシ」を選んで（上下半分ずつ）読み取ると、品目が多くても読み取れ、期間もまとめて設定できます';
 
+/** チラシモードで値札・POP が読まれたときの案内（P3。レビュー P3 L-4） */
+export const TAG_IN_FLYER_WARNING = '値札・POP の画像のようです。チラシとして読んだため全品目をセールにしています。通常価格の値札は「値札・POP」で読み取ってください';
+
 /**
  * @param {string} text モデルの出力テキスト（JSON）
  * @param {{mode:'tag'|'flyer', today:string, truncated?:boolean}} opts
@@ -194,7 +197,8 @@ export function parseScanResult(text, { mode, today, truncated = false }) {
     const s = salvageJson(text);
     if (s.root && Array.isArray(s.root.items) && s.root.items.length > 0) {
       root = s.root;
-      cut = true;
+      // JSON の後ろの説明文などで parse に失敗しただけ（最後まで書かれている）なら「切れた」扱いにしない（レビュー P3 L-3）
+      cut = Boolean(truncated) || !s.complete;
     } else if (s.root && mode === 'tag' && s.root.image_kind === 'flyer') {
       return { ok: false, code: 'FLYER_IN_TAG_MODE' };
     } else {
@@ -234,6 +238,7 @@ export function parseScanResult(text, { mode, today, truncated = false }) {
   }
   if (cut) warnings.unshift(truncatedWarning(items.length));
   if (mode === 'tag' && imageKind === 'flyer') warnings.push(FLYER_IN_TAG_WARNING);
+  if (mode === 'flyer' && imageKind === 'price_tag') warnings.push(TAG_IN_FLYER_WARNING);
   return {
     ok: true,
     result: {

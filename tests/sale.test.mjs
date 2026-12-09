@@ -134,3 +134,39 @@ test('describeHeartbeat: S11 の文言（JST・成功/失敗・止まってい�
   assert.match(stale.detail, /^3日以上動いていません/);
   assert.equal(describeHeartbeat(null, now).status, 'unknown');
 });
+
+// ---------------- レビュー P3: L-7・T-9 ----------------
+import { salesSeenAt } from '../public/js/lib/sale.js';
+import { todayJst } from '../public/js/lib/date.js';
+
+test('[L-7] salesSeenAt: 読み込み時刻と、読み込んだセールの created_at の新しい方（端末の時計の遅れを補う）', () => {
+  const prices = [
+    { kind: 'sale', created_at: '2026-12-09T01:00:00.000Z' },
+    { kind: 'regular', created_at: '2026-12-09T09:00:00.000Z' },
+    { kind: 'sale', created_at: '2026-12-09T02:00:00+00:00' },
+  ];
+  assert.equal(salesSeenAt(prices, '2026-12-09T03:00:00.000Z'), '2026-12-09T03:00:00.000Z');
+  assert.equal(salesSeenAt(prices, '2026-12-09T01:30:00.000Z'), '2026-12-09T02:00:00.000Z');
+  assert.equal(salesSeenAt([], null), undefined);
+  assert.equal(salesSeenAt(prices, null), '2026-12-09T02:00:00.000Z');
+});
+
+test('[T-9] JST の日付境界（14:59Z / 15:00Z）で一覧・未読が切り替わる', () => {
+  const products = [{ id: 'p1', name: '牛乳', quantity: 1000, unit: 'ml' }];
+  const stores = [{ id: 'A', name: 'A店' }];
+  const prices = [
+    { id: 'e', kind: 'sale', product_id: 'p1', store_id: 'A', price_incl_tax: 180, sale_start: '2026-12-09', sale_end: '2026-12-09', created_by: 'x', created_at: '2026-12-08T10:00:00Z' },
+    { id: 'n', kind: 'sale', product_id: 'p1', store_id: 'A', price_incl_tax: 170, sale_start: '2026-12-10', sale_end: '2026-12-10', created_by: 'x', created_at: '2026-12-08T10:00:00Z' },
+  ];
+  const at = (iso) => {
+    const today = todayJst(new Date(iso));
+    const opts = { lastSeenAt: '2026-12-01T00:00:00Z', myUserId: 'me', today };
+    return {
+      active: saleListRows({ prices, products, stores, ...opts }).map((r) => r.sale.id),
+      upcoming: saleListRows({ prices, products, stores, ...opts, tab: 'upcoming' }).map((r) => r.sale.id),
+      unseen: unseenCount(prices, opts),
+    };
+  };
+  assert.deepEqual(at('2026-12-09T14:59:59.999Z'), { active: ['e'], upcoming: ['n'], unseen: 2 }); // 12/9 23:59 JST
+  assert.deepEqual(at('2026-12-09T15:00:00.000Z'), { active: ['n'], upcoming: [], unseen: 1 }); // 12/10 0:00 JST（e は終了）
+});

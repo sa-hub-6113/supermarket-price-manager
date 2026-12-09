@@ -223,3 +223,36 @@ test('push-sub: isFcmEndpoint・subscriptionToRpcArgs・pushState', () => {
   assert.equal(pushState({ supported: true, configured: true, permission: 'granted', subscribed: false }), 'granted');
   assert.equal(pushState({ supported: true, configured: true, permission: 'granted', subscribed: true }), 'subscribed');
 });
+
+test('[M-1/L-11] 401/403 は authError（購読は消さない）。曲線上にない鍵だけ gone、暗号化の予期しない失敗は gone にしない', async () => {
+  const k = await vapidKeys();
+  const ua = await newUa();
+  const sub = { endpoint: FCM, p256dh: bytesToB64url(ua.pub), auth: bytesToB64url(ua.auth) };
+  for (const status of [401, 403]) {
+    const f = createMockFetch([{ method: 'POST', respond: () => ({ status }) }]);
+    assert.deepEqual(await sendWebPush({ subscription: sub, payload: 'x', vapid: k.vapid, fetchImpl: f }), { ok: false, status, gone: false, authError: true });
+  }
+  const f = createMockFetch([]);
+  const short = await sendWebPush({ subscription: { ...sub, auth: bytesToB64url(new Uint8Array(8)) }, payload: 'x', vapid: k.vapid, fetchImpl: f });
+  assert.equal(short.gone, true);
+  const notB64 = await sendWebPush({ subscription: { ...sub, p256dh: '***' }, payload: 'x', vapid: k.vapid, fetchImpl: f });
+  assert.equal(notB64.gone, true);
+  // WebCrypto の一時的な不具合を模す（encrypt だけ失敗）
+  const orig = crypto.subtle.encrypt;
+  crypto.subtle.encrypt = async () => { throw new Error('transient'); };
+  try {
+    const r = await sendWebPush({ subscription: sub, payload: 'x', vapid: k.vapid, fetchImpl: f });
+    assert.deepEqual(r, { ok: false, status: 0, gone: false, error: 'ENCRYPT' });
+  } finally {
+    crypto.subtle.encrypt = orig;
+  }
+});
+
+test('[M-1] sameServerKey: 購読の applicationServerKey と今の VAPID 公開鍵の比較', async () => {
+  const { sameServerKey } = await import('../public/js/lib/push-sub.js');
+  const a = new Uint8Array([4, 1, 2, 3]);
+  assert.equal(sameServerKey(a.buffer.slice(0), new Uint8Array([4, 1, 2, 3])), true);
+  assert.equal(sameServerKey(new Uint8Array([4, 1, 2, 9]), new Uint8Array([4, 1, 2, 3])), false);
+  assert.equal(sameServerKey(new Uint8Array([4, 1]), new Uint8Array([4, 1, 2, 3])), false);
+  assert.equal(sameServerKey(null, new Uint8Array([4])), true);
+});

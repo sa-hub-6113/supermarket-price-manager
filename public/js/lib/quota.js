@@ -67,6 +67,12 @@ export function formatResetTimeJst(resetsAt) {
 /** 日次上限の既定値（家族合計・太平洋時間の 1 日あたり） */
 export const DEFAULT_SCAN_DAILY_LIMIT = 100;
 
+/**
+ * チラシの読み取りの別枠の日次上限（既定 20 回 = 上下 2 回撮影でチラシ 10 枚分。FLYER_DAILY_LIMIT で変更可。
+ * 家族合計の上限 SCAN_DAILY_LIMIT の内数。チラシは 1 回 40 秒前後かかり Netlify のクレジットを多く使うため。レビュー P3 M-4）
+ */
+export const DEFAULT_FLYER_DAILY_LIMIT = 20;
+
 /** 'SCAN_DAILY_LIMIT' の値を整数に（不正・未設定は既定値。1〜10000） */
 export function parseDailyLimit(raw, def = DEFAULT_SCAN_DAILY_LIMIT) {
   const s = typeof raw === 'string' ? raw.trim() : raw;
@@ -90,4 +96,13 @@ export function currentUsage(usage, now) {
   const remaining = Number(usage.remaining);
   if (!Number.isInteger(limit) || !Number.isInteger(remaining)) return null;
   return { remaining: Math.max(0, remaining), limit, resetsAt: usage.resetsAt, exhausted: remaining <= 0 };
+}
+
+/**
+ * 保存済みの usage からチラシの別枠の残り回数の目安（usage.flyer がなければ null）
+ * @returns {{remaining:number, limit:number, resetsAt:string, exhausted:boolean}|null}
+ */
+export function currentFlyerUsage(usage, now) {
+  if (!usage?.flyer) return null;
+  return currentUsage({ ...usage.flyer, resetsAt: usage.resetsAt }, now);
 }

@@ -4,7 +4,7 @@
 import { h, replace } from '../ui/dom.js';
 import { badge, emptyState, pageHeader } from '../ui/components.js';
 import { displayName } from '../lib/normalize.js';
-import { saleListRows } from '../lib/sale.js';
+import { saleListRows, salesSeenAt } from '../lib/sale.js';
 import { unitPriceLabel } from '../lib/unit-price.js';
 import { formatPrice, formatRate } from '../lib/format.js';
 import { formatMd } from '../lib/date.js';
@@ -106,10 +106,11 @@ export function render(container, params, ctx) {
     if (names.some((n) => ['prices', 'products', 'stores'].includes(n))) draw();
   });
 
-  // 既読にする（失敗しても表示は続ける。次に開いたときに再試行）
+  // 既読にする（一覧に読み込んだ時点まで。それ以降に家族が登録したセールは未読のまま。失敗しても表示は続ける）
   if (ctx.unseenSales() > 0) {
+    const seenAt = salesSeenAt(state.data.prices, state.pricesLoadedAt);
     Promise.resolve()
-      .then(() => ctx.repo.markSalesSeen())
+      .then(() => ctx.repo.markSalesSeen(seenAt))
       .then(() => state.reload(['members']))
       .catch(() => {});
   }

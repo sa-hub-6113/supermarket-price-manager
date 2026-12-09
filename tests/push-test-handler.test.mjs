@@ -10,8 +10,9 @@ const TOKEN = 'user.jwt.TOKEN';
 const NOW = new Date('2026-12-09T03:00:00.000Z');
 const baseEnv = { SUPABASE_URL: 'https://p.supabase.co', SUPABASE_ANON_KEY: 'anon-key' };
 
-function routes({ subs = [], pushStatus = () => 201, deleteStatus = 204 } = {}) {
+function routes({ subs = [], pushStatus = () => 201, deleteStatus = 204, allowed = true } = {}) {
   return createMockFetch([
+    { method: 'POST', url: /\/rest\/v1\/rpc\/push_test_reserve$/, respond: () => ({ status: 200, body: allowed }) },
     { method: 'GET', url: 'https://p.supabase.co/auth/v1/user', respond: () => ({ status: 200, body: { id: UID, email: 'a@example.com' } }) },
     { method: 'GET', url: /\/rest\/v1\/family_members/, respond: () => ({ status: 200, body: [{ family_id: 'fam1', role: 'member' }] }) },
     { method: 'GET', url: /\/rest\/v1\/push_subscriptions/, respond: () => ({ status: 200, body: subs }) },
@@ -87,4 +88,23 @@ test('購読の取得に失敗したら 502 UPSTREAM_ERROR', async () => {
   const r = await run(f, { env });
   assert.equal(r.status, 502);
   assert.equal(r.body.error.code, 'UPSTREAM_ERROR');
+});
+
+test('サーバー側の間隔制限: push_test_reserve が false なら 429 PUSH_TEST_COOLDOWN（送らない）（レビュー P3 L-8）', async () => {
+  const env = { ...baseEnv, ...(await vapidEnv()) };
+  const f = routes({ subs: [await makeSub('s1')], allowed: false });
+  const r = await run(f, { env });
+  assert.equal(r.status, 429);
+  assert.equal(r.body.error.code, 'PUSH_TEST_COOLDOWN');
+  assert.ok(!f.calls.some((c) => c.url.startsWith('https://fcm')));
+  const rpc = f.calls.find((c) => c.url.endsWith('/rpc/push_test_reserve'));
+  assert.equal(rpc.headers.authorization, `Bearer ${TOKEN}`);
+});
+
+test('401/403（VAPID の鍵が合わない）は rejected として返し、購読は消さない（レビュー P3 M-1）', async () => {
+  const env = { ...baseEnv, ...(await vapidEnv()) };
+  const f = routes({ subs: [await makeSub('s1')], pushStatus: () => 403 });
+  const r = await run(f, { env });
+  assert.deepEqual(r.body.results.map((x) => [x.status, x.ok, Boolean(x.rejected), Boolean(x.removed)]), [[403, false, true, false]]);
+  assert.ok(!f.calls.some((c) => c.method === 'DELETE'));
 });

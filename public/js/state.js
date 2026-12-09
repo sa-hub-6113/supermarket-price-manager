@@ -12,6 +12,7 @@ export function createState(repo, { now = () => new Date(), heartbeat = false } 
   const data = { stores: [], products: [], aliases: [], members: [], prices: [], heartbeat: null };
   const listeners = new Set();
   let loadedAt = 0;
+  let pricesLoadedAt = null; // prices を読み込んだ時刻（ISO。セールの既読化に使う）
   let pricesIndex = null;
 
   const loaders = {
@@ -29,12 +30,16 @@ export function createState(repo, { now = () => new Date(), heartbeat = false } 
       ? Promise.resolve().then(() => repo.getHeartbeat()).catch(() => null)
       : null;
     const cols = names.filter((n) => loaders[n]);
+    const startedIso = now().toISOString();
     const results = await Promise.all(cols.map((n) => loaders[n]()));
     cols.forEach((n, i) => {
       data[n] = results[i];
     });
     if (hb) data.heartbeat = await hb;
-    if (names.includes('prices')) pricesIndex = null;
+    if (names.includes('prices')) {
+      pricesIndex = null;
+      pricesLoadedAt = startedIso;
+    }
     if (full) loadedAt = Date.now();
     for (const fn of listeners) fn(names);
   }
@@ -42,6 +47,7 @@ export function createState(repo, { now = () => new Date(), heartbeat = false } 
   function clear() {
     for (const n of COLLECTIONS) data[n] = [];
     data.heartbeat = null;
+    pricesLoadedAt = null;
     pricesIndex = null;
     loadedAt = 0;
   }
@@ -52,6 +58,9 @@ export function createState(repo, { now = () => new Date(), heartbeat = false } 
     clear,
     get loadedAt() {
       return loadedAt;
+    },
+    get pricesLoadedAt() {
+      return pricesLoadedAt;
     },
     subscribe(fn) {
       listeners.add(fn);

@@ -147,6 +147,17 @@ function priceKey(it) {
   return `c${it.conditions ?? ''}`;
 }
 
+/** ブランドを除いた同一性（「明治 おいしい牛乳」と「おいしい牛乳」の重なりを重複の疑いとして拾う。レビュー P3 L-5） */
+function looseIdentity(it) {
+  const key = nameKey(it?.name ?? '');
+  const brandKey = it?.brand ? nameKey(it.brand) : '';
+  const k = brandKey && key.startsWith(brandKey) && key.length > brandKey.length ? key.slice(brandKey.length) : key;
+  let size = '';
+  if (it?.isPer100g) size = 'per100g';
+  else if (it?.quantity !== null && it?.quantity !== undefined && it?.unit) size = `${it.quantity}${it.unit}`;
+  return `${k}|${size}`;
+}
+
 /** 同じ品目を 1 つにまとめる（足りない項目を補い、確からしさは高い方） */
 function absorb(base, dup) {
   const out = { ...base };
@@ -184,7 +195,8 @@ export function dedupeScanItems(items, existing = []) {
       else out[same - fromExisting] = absorb(out[same - fromExisting], it);
       continue;
     }
-    const similar = all.some((x) => itemIdentity(x) === id);
+    const loose = looseIdentity(it);
+    const similar = all.some((x) => itemIdentity(x) === id || looseIdentity(x) === loose);
     if (similar) {
       suspects++;
       out.push({ ...it, flags: [...new Set([...(it.flags || []), 'duplicate_suspect'])] });

@@ -5,7 +5,7 @@ import { normalizeSupabaseUrl, optionalEnv } from './env.mjs';
 import { callGemini, normalizeModel, DEFAULT_TIMEOUT_MS } from './gemini.mjs';
 import { validateScanRequest } from '../../public/js/lib/validate.js';
 import { parseScanResult } from '../../public/js/lib/scan-parse.js';
-import { quotaWindow, parseDailyLimit } from '../../public/js/lib/quota.js';
+import { quotaWindow, parseDailyLimit, DEFAULT_FLYER_DAILY_LIMIT } from '../../public/js/lib/quota.js';
 import { todayJst } from '../../public/js/lib/date.js';
 import { SCAN_MESSAGES } from '../../public/js/lib/scan-errors.js';
 
@@ -19,8 +19,10 @@ export const REQUEST_BUDGET_MS = 50_000;
 /** Gemini に渡す最低限の時間（これ未満なら呼ばずに GEMINI_TIMEOUT） */
 export const MIN_GEMINI_MS = 3_000;
 
-function usageOf(count, limit, resetsAt) {
-  return { count, limit, remaining: Math.max(0, limit - count), resetsAt: resetsAt.toISOString() };
+function usageOf(count, limit, resetsAt, flyer = null) {
+  const u = { count, limit, remaining: Math.max(0, limit - count), resetsAt: resetsAt.toISOString() };
+  if (flyer) u.flyer = { count: flyer.count, limit: flyer.limit, remaining: Math.max(0, flyer.limit - flyer.count) };
+  return u;
 }
 
 function configuredTimeout(env) {
@@ -60,6 +62,8 @@ export function createScanHandler(deps) {
       throw new HttpError(500, 'SERVER_MISCONFIG', SCAN_MESSAGES.SERVER_MISCONFIG);
     }
     const limit = parseDailyLimit(deps.env?.SCAN_DAILY_LIMIT);
+    // チラシは別枠の上限も確認する（家族合計の内数。レビュー P3 M-4）
+    const flyerLimit = mode === 'flyer' ? parseDailyLimit(deps.env?.FLYER_DAILY_LIMIT, DEFAULT_FLYER_DAILY_LIMIT) : null;
     const now = deps.now();
     const win = quotaWindow(now);
     const rest = userRest(member.token, {
@@ -71,19 +75,21 @@ export function createScanHandler(deps) {
     // 日次上限の確認と予約を 1 回の RPC で（家族ごとに直列化。レビュー P2 M-1・M-2）
     let reserved;
     try {
-      const r = await rest('rpc/scan_reserve', {
-        method: 'POST',
-        body: { p_mode: mode, p_limit: limit, p_since: win.start.toISOString(), p_until: win.resetsAt.toISOString() },
-      });
+      const body = { p_mode: mode, p_limit: limit, p_since: win.start.toISOString(), p_until: win.resetsAt.toISOString() };
+      if (flyerLimit) body.p_flyer_limit = flyerLimit; // 0003 の 5 引数版
+      const r = await rest('rpc/scan_reserve', { method: 'POST', body });
       if (r.status === 401) throw new HttpError(401, 'UNAUTHENTICATED');
-      reserved = r.ok && r.data && typeof r.data === 'object' && Number.isInteger(r.data.count) ? r.data : null;
+      reserved = r.ok && r.data && typeof r.data === 'object' && Number.isInteger(r.data.count)
+        && (!flyerLimit || Number.isInteger(r.data.flyer_count)) ? r.data : null;
     } catch (e) {
       if (e instanceof HttpError) throw e;
       reserved = null;
     }
     if (!reserved) throw new HttpError(502, 'UPSTREAM_ERROR', SCAN_MESSAGES.UPSTREAM_ERROR);
+    const flyerOf = () => (flyerLimit ? { count: reserved.flyer_count, limit: flyerLimit } : null);
     if (!reserved.ok) {
-      return errorResponse(429, 'DAILY_LIMIT', SCAN_MESSAGES.DAILY_LIMIT, { usage: usageOf(reserved.count, limit, win.resetsAt) });
+      const code = reserved.reason === 'flyer' ? 'FLYER_DAILY_LIMIT' : 'DAILY_LIMIT';
+      return errorResponse(429, code, SCAN_MESSAGES[code], { usage: usageOf(reserved.count, limit, win.resetsAt, flyerOf()) });
     }
 
     // Gemini（リクエスト開始からの時間予算内）
@@ -124,7 +130,7 @@ export function createScanHandler(deps) {
       log.error?.('scan: scan_finish NETWORK');
     }
 
-    const usage = usageOf(reserved.count, limit, win.resetsAt);
+    const usage = usageOf(reserved.count, limit, win.resetsAt, flyerOf());
     const ms = deps.now().getTime() - started;
     if (!outcome.ok) {
       log.log?.(`scan: ${outcome.code} ${ms}ms attempts=${g.attempts ?? 0}`);

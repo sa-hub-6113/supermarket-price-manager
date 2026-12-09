@@ -23,7 +23,7 @@ export function render(container, params, ctx) {
       } catch (e) {
         if (e?.code === '42501') {
           ctx.loginError = AUTH_MESSAGES.NOT_INVITED;
-          await ctx.auth.signOut();
+          await ctx.signOut();
           return;
         }
         showError(e);
@@ -36,5 +36,5 @@ export function render(container, params, ctx) {
       h('h1', null, '家族に参加'),
       h('p', { class: 'muted' }, `${session?.user?.email ?? ''} でログインしています。`),
       h('form', { class: 'card', onSubmit: (e) => { e.preventDefault(); join(); } }, f.el, btn),
-      h('button', { type: 'button', class: 'btn link', onClick: () => ctx.auth.signOut() }, '別のメールでログインする')));
+      h('button', { type: 'button', class: 'btn link', onClick: () => ctx.signOut() }, '別のメールでログインする')));
 }

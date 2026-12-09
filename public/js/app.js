@@ -52,6 +52,11 @@ export function startApp({ config, auth, repo, scanner = null, push = null, onMe
       if (!features.has('sales')) return 0;
       return unseenCount(state.data.prices, { ...ctx.salesSeen(), today: ctx.today() });
     },
+    /** ログアウト（P3: 先にこの端末の通知の購読を解除し、サーバーの行も消す。レビュー P3 M-2） */
+    async signOut() {
+      await push?.unsubscribeOnSignOut?.({ server: true });
+      await auth.signOut();
+    },
     /** 所属情報を取り直す（join 後など） */
     async refreshMembership() {
       const s = auth.getSession();
@@ -147,6 +152,9 @@ export function startApp({ config, auth, repo, scanner = null, push = null, onMe
   const router = createRouter({ routes, container: app, guard, onRoute, ctx });
 
   auth.onSignedOut(() => {
+    // トークン失効などでログアウトした場合も、家族のセール通知が端末に届き続けないよう端末の購読を解除する
+    // （サーバーの行はトークンが無いので消せない。次の送信で 404/410 になり daily-job が消す）
+    push?.unsubscribeOnSignOut?.({ server: false });
     ctx.membership = null;
     state.clear();
     if (!location.hash.startsWith('#/login')) location.replace('#/login');

@@ -7,6 +7,8 @@ export const SCAN_MESSAGES = {
   IMAGE_UNREADABLE: '値札・チラシとして読み取れませんでした',
   DAILY_LIMIT: '今日の読み取り回数を使い切りました。手入力で登録してください',
   GEMINI_QUOTA_EXHAUSTED: '今日の読み取り回数を使い切りました。手入力で登録してください',
+  FLYER_DAILY_LIMIT: '今日のチラシの読み取り回数を使い切りました。値札・POP の読み取りと手入力は使えます',
+  PUSH_TEST_COOLDOWN: 'テスト通知は 30 秒に 1 回までです。少し待ってから送ってください',
   GEMINI_RATE_LIMITED: '混み合っています。1 分ほど待ってから再試行してください',
   SERVER_MISCONFIG: '設定に問題があります。管理者に連絡してください',
   GEMINI_UNAVAILABLE: '読み取りサービスが一時的に使えません',
@@ -30,14 +32,14 @@ export const SCAN_MESSAGES = {
 
 /** 再試行ボタンを出さず手入力へ誘導するコード */
 export const NO_RETRY_CODES = new Set([
-  'DAILY_LIMIT', 'GEMINI_QUOTA_EXHAUSTED', 'SERVER_MISCONFIG', 'NOT_MEMBER', 'UNAUTHENTICATED',
+  'DAILY_LIMIT', 'GEMINI_QUOTA_EXHAUSTED', 'FLYER_DAILY_LIMIT', 'SERVER_MISCONFIG', 'NOT_MEMBER', 'UNAUTHENTICATED',
   'SAMPLE_UNAVAILABLE', 'SAMPLE_NOT_GRANTED', 'SAMPLE_RATE_LIMITED', 'SAMPLE_NO_IMAGES',
   // 同じ写真・同じモードで読み直しても同じ結果になる（チラシモードでの読み直しを案内する）
   'FLYER_IN_TAG_MODE',
 ]);
 
 /** 回数を使い切った扱いにするコード（残り 0 として保存し、リセットまで [読み取る] を無効化） */
-export const EXHAUSTED_CODES = new Set(['DAILY_LIMIT', 'GEMINI_QUOTA_EXHAUSTED']);
+export const EXHAUSTED_CODES = new Set(['DAILY_LIMIT', 'GEMINI_QUOTA_EXHAUSTED', 'FLYER_DAILY_LIMIT']);
 
 export class ScanError extends Error {
   /**

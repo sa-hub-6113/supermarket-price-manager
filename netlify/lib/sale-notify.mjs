@@ -62,10 +62,13 @@ export function groupDigestItems(claimed, { products, stores, regulars }) {
  * @param {{rest:Function, env:object, fetch:Function, now:()=>Date, deadline:number, log?:Console}} o
  *   rest: service role の PostgREST クライアント（supabase.mjs の adminRest）
  *   deadline: これを過ぎたら新しい送信を始めない（epoch ms）
- * @returns {Promise<{claimed:number, families:number, sent:number, gone:number, failed:number, error:string|null}>}
+ * @returns {Promise<{claimed:number, families:number, sent:number, gone:number, failed:number, rejected:number, unsent:number, error:string|null}>}
+ *   rejected: Push サービスが 401/403 を返した数（VAPID の鍵の不一致など）。送信の半数以上なら error=VAPID_REJECTED（レビュー P3 M-1）
+ *   unsent: 時間切れで送らなかった数（1 件以上なら error=BUDGET＝部分実施。レビュー P3 M-3）
  */
 export async function runSaleNotify({ rest, env, fetch, now, deadline, log = console }) {
-  const out = { claimed: 0, families: 0, sent: 0, gone: 0, failed: 0, error: null };
+  const out = { claimed: 0, families: 0, sent: 0, gone: 0, failed: 0, rejected: 0, unsent: 0, error: null };
+  const errs = [];
   // VAPID の不備は確保より前に検出する（確保してから送れないと、その日の通知が失われる）
   let vapid;
   try {
@@ -95,7 +98,7 @@ export async function runSaleNotify({ rest, env, fetch, now, deadline, log = con
     if (!r.ok || !Array.isArray(r.data)) throw new StepError(`claim:HTTP_${r.status}`);
     claimed = r.data;
   } catch (e) {
-    out.error = e instanceof StepError ? e.code : 'claim:NETWORK';
+    out.error = e instanceof StepError ? e.code : `claim:${e?.code === 'BUDGET' ? 'BUDGET' : 'NETWORK'}`;
     return out;
   }
   out.claimed = claimed.length;
@@ -115,7 +118,7 @@ export async function runSaleNotify({ rest, env, fetch, now, deadline, log = con
     byFamily = groupDigestItems(claimed, { products, stores, regulars });
     subs = subscriptions;
   } catch (e) {
-    out.error = e instanceof StepError ? e.code : 'lookup:NETWORK';
+    out.error = e instanceof StepError ? e.code : `lookup:${e?.code === 'BUDGET' ? 'BUDGET' : 'NETWORK'}`;
     return out;
   }
 
@@ -130,7 +133,7 @@ export async function runSaleNotify({ rest, env, fetch, now, deadline, log = con
   }
   const nowSec = now().getTime() / 1000;
   const results = await mapLimit(jobs, PUSH_CONCURRENCY, async ({ sub, digest }) => {
-    if (now().getTime() > deadline) return { ok: false, gone: false, error: 'TIMEOUT' };
+    if (now().getTime() > deadline) return { ok: false, gone: false, unsent: true };
     try {
       return await sendWebPush({
         subscription: sub, payload: digest, vapid, fetchImpl: fetch, nowSec, ttl: DIGEST_TTL_SEC, topic: DIGEST_TOPIC,
@@ -143,8 +146,13 @@ export async function runSaleNotify({ rest, env, fetch, now, deadline, log = con
   results.forEach((x, i) => {
     if (x.ok) out.sent++;
     else if (x.gone) goneIds.push(jobs[i].sub.id);
+    else if (x.unsent) out.unsent++;
+    else if (x.authError) out.rejected++;
     else if (!x.skipped) out.failed++; // FCM 以外（DB の CHECK で本来は存在しない）は送らず数えない
   });
+  const attempted = out.sent + out.rejected + out.failed + goneIds.length;
+  if (out.rejected > 0 && out.rejected * 2 >= attempted) errs.push('VAPID_REJECTED');
+  if (out.unsent > 0) errs.push('BUDGET');
 
   // 無効になった購読（404/410・壊れた鍵）の削除
   if (goneIds.length) {
@@ -155,9 +163,10 @@ export async function runSaleNotify({ rest, env, fetch, now, deadline, log = con
       }
       out.gone = goneIds.length;
     } catch (e) {
-      out.error = e instanceof StepError ? e.code : 'unsubscribe:NETWORK';
+      errs.push(e instanceof StepError ? e.code : `unsubscribe:${e?.code === 'BUDGET' ? 'BUDGET' : 'NETWORK'}`);
     }
   }
-  if (out.failed) log.log?.(`sale_notify: failed=${out.failed}`);
+  if (out.failed || out.rejected || out.unsent) log.log?.(`sale_notify: failed=${out.failed} rejected=${out.rejected} unsent=${out.unsent}`);
+  out.error = errs.length ? errs.join(',') : null;
   return out;
 }

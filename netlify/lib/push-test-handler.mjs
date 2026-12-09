@@ -9,6 +9,7 @@ import { inList } from '../../public/js/lib/rest-url.js';
 
 export const TEST_PAYLOAD = { title: 'テスト通知', body: '通知は正しく届いています', url: '/#/settings', tag: 'test' };
 const UPSTREAM_MSG = '一時的に処理できません。しばらくしてから再試行してください';
+const COOLDOWN_MSG = 'テスト通知は 30 秒に 1 回までです。少し待ってから送ってください';
 
 /**
  * @param {{env:object, fetch:Function, now:()=>Date, log?:Console}} deps
@@ -30,6 +31,19 @@ export function createPushTestHandler(deps) {
       anonKey: optionalEnv(deps.env, 'SUPABASE_ANON_KEY', ''),
       fetch: deps.fetch,
     });
+    // サーバー側の間隔制限（30 秒に 1 回。レビュー P3 L-8）
+    let allowed;
+    try {
+      const c = await rest('rpc/push_test_reserve', { method: 'POST', body: {} });
+      if (c.status === 401) throw new HttpError(401, 'UNAUTHENTICATED');
+      allowed = c.ok ? c.data === true : null;
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+      allowed = null;
+    }
+    if (allowed === null) throw new HttpError(502, 'UPSTREAM_ERROR', UPSTREAM_MSG);
+    if (!allowed) throw new HttpError(429, 'PUSH_TEST_COOLDOWN', COOLDOWN_MSG);
+
     // 本人の購読のみ（ユーザー JWT + RLS。user_id での絞り込みは念のため）
     let r;
     try {
@@ -61,6 +75,7 @@ export function createPushTestHandler(deps) {
       status: x.status,
       ok: x.ok,
       ...(x.gone ? { removed: true } : {}),
+      ...(x.authError ? { rejected: true } : {}),
       ...(x.error ? { error: x.error } : {}),
     }));
     log.log?.(`push-test: subs=${results.length} ok=${results.filter((x) => x.ok).length} gone=${gone.length} ${deps.now().getTime() - started}ms`);

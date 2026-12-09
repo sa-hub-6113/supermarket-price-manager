@@ -321,6 +321,30 @@ await scenario('flyer-with-sample', { claude: flyerClaude }, async (page, shot) 
   await expectText(page, '.sale-list', 'ぶどう');
 });
 
+// 8b. チラシの上限（4 枚）: 確認画面から写真を追加 → 4 枚で追加できなくなり、読み取り済みが上書きされない（レビュー P3 L-9・T-8）
+await scenario('flyer-parts-limit', {}, async (page, shot) => {
+  await page.goto(`${origin}/demo.html#/scan?mode=flyer`);
+  await page.click('text=サンプルのチラシ（上半分）で試す');
+  await page.click('text=サンプルのチラシ（下半分）を追加');
+  await page.waitForSelector('.review-item');
+  // 期間の誤入力はその場で止める（L-6）
+  await page.fill('#review-period-end', '2020-01-01');
+  await page.dispatchEvent('#review-period-end', 'change');
+  await page.waitForSelector('text=終了日は開始日以降にしてください');
+  for (const n of [3, 4]) {
+    await page.click('a:has-text("写真を追加で読み取る")');
+    await page.waitForSelector('text=サンプルのチラシ（下半分）を追加');
+    await page.click('text=サンプルのチラシ（下半分）を追加');
+    await page.waitForSelector(`text=${n}枚の写真から読み取りました`);
+  }
+  if (await page.$('a:has-text("写真を追加で読み取る")')) throw new Error('4 枚で追加のリンクが消えていない');
+  await page.goto(`${origin}/demo.html#/scan?mode=flyer`);
+  await page.waitForSelector('button:has-text("写真は 4 枚までです")');
+  if (!(await page.isDisabled('button:has-text("写真は 4 枚までです")'))) throw new Error('4 枚でサンプルのボタンが押せる');
+  await expectText(page, '#app', '読み取り済み: 4枚');
+  await shot('31-flyer-parts-limit.png');
+});
+
 // 9. チラシの出力が途中で切れた（truncated: true）→ 読めた分だけ確認画面に出し、警告を表示
 const truncatedClaude = () => {
   const fn = async () => ({

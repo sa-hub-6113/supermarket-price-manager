@@ -1,7 +1,7 @@
 # スーパー価格管理アプリ 設計書
 
-- 版: 1.5（2026-12-09）P3 実装に合わせて更新（チラシの上下 2 回撮影とマージ、出力が途中で切れた JSON の救済、値札モードにチラシが来たときの案内、小さすぎる画像の警告、セール一覧・通知・停止監視の実装、デモ版のチラシ取込。設計と異なる判断は末尾「16」）
-- 履歴: 1.4（2026-12-09）P2 コードレビュー（docs/review-p2.md）を反映（日次上限の予約 RPC、時間予算、S08 の状態保持ほか。対応一覧は末尾「15」） ／ 1.3（2026-12-09）P2 実装に合わせて更新（既定モデル Gemini 3.5 Flash Lite、日次上限 18 → 100 回、Netlify クレジット見積り、デモ版 8.6） ／ 1.2（2026-12-08）レビュー（docs/review.md）とユーザー決定を反映（段階開発 P1〜P3、量り売り商品、Gemini 日次上限 18 回、flyer_imports 削除ほか。対応一覧は末尾「14. レビュー対応表」） ／ 1.1 Android のみ・Gmail SMTP・サイズ別商品・通知/デプロイ運用の確定 ／ 1.0 初版
+- 版: 1.6（2026-12-09）P3 コードレビュー（docs/review-p3.md）を反映（VAPID の鍵の不一致の検出と購読の作り直し、ログアウト時の購読解除、daily-job の時間予算、チラシの別枠の日次上限とクレジット見積りほか。対応一覧は末尾「17」）
+- 履歴: 1.5（2026-12-09）P3 実装に合わせて更新（チラシの上下 2 回撮影とマージ、出力が途中で切れた JSON の救済、値札モードにチラシが来たときの案内、小さすぎる画像の警告、セール一覧・通知・停止監視の実装、デモ版のチラシ取込。設計と異なる判断は末尾「16」） ／ 1.4（2026-12-09）P2 コードレビュー（docs/review-p2.md）を反映（日次上限の予約 RPC、時間予算、S08 の状態保持ほか。対応一覧は末尾「15」） ／ 1.3（2026-12-09）P2 実装に合わせて更新（既定モデル Gemini 3.5 Flash Lite、日次上限 18 → 100 回、Netlify クレジット見積り、デモ版 8.6） ／ 1.2（2026-12-08）レビュー（docs/review.md）とユーザー決定を反映（段階開発 P1〜P3、量り売り商品、Gemini 日次上限 18 回、flyer_imports 削除ほか。対応一覧は末尾「14. レビュー対応表」） ／ 1.1 Android のみ・Gmail SMTP・サイズ別商品・通知/デプロイ運用の確定 ／ 1.0 初版
 - 対象読者: レビューエージェント、開発・テストエージェント（本書のみを読んで作業できることを目標とする）
 - 前提: 本書の要件と「13. 確定事項」はすべてユーザー合意済み
 
@@ -1188,7 +1188,7 @@ commit;
 
 ### 3.5 マイグレーション `supabase/migrations/0003_push.sql` [P3]
 
-v1.5 で実装に合わせて更新（`register_push_subscription` での FCM 以外の拒否・1 人 10 端末まで・鍵の文字種の CHECK を追加）。確認スクリプトは `supabase/checks/push_check.sql`。
+v1.5 で実装に合わせて更新（`register_push_subscription` での FCM 以外の拒否・1 人 10 端末まで・鍵の文字種の CHECK）。v1.6 でレビュー P3 を反映（購読の付け替えは鍵の一致が条件 L-2、`mark_sales_seen(p_seen_at)` L-7、`scan_reserve` 5 引数版 M-4、`push_test_reserve` L-8）。P3 は未リリースのため 0003 自体を書き換えた。0002 の `scan_reserve`（4 引数）は変更していない。確認スクリプトは `supabase/checks/push_check.sql`。
 
 ```sql
 -- =====================================================================
@@ -1197,6 +1197,9 @@ v1.5 で実装に合わせて更新（`register_push_subscription` での FCM �
 --   - push_subscriptions: 本人だけが閲覧・削除できる。登録は rpc/register_push_subscription だけ（insert/update 権限なし）
 --   - 招待メールの削除で、その人の購読も消す（0001 のトリガ関数を置き換え）
 --   - system_heartbeat: 家族全員が閲覧のみ（S03 の停止警告・S11 の稼働状況。中身は件数と時刻だけ）
+--   - チラシの読み取りの別枠の日次上限（scan_reserve の 5 引数版。0002 の 4 引数版はそのまま）
+--   - mark_sales_seen(p_seen_at): 一覧を読み込んだ時点までを既読にする（0001 の引数なし版も残す）
+--   - push_test_reserve(): テスト通知のサーバー側の間隔制限（30 秒）
 -- 送信（daily-job の sale_notify）は service role で行う。prices.push_notified_at は 0001 のトリガで利用者から変更できない。
 -- =====================================================================
 begin;
@@ -1222,7 +1225,8 @@ create policy push_subscriptions_select on public.push_subscriptions for select 
 create policy push_subscriptions_delete on public.push_subscriptions for delete to authenticated
   using (user_id = (select auth.uid()));
 
--- 購読の登録（起動時の再登録も兼ねる upsert）。同じ端末を別ユーザーが使った場合も endpoint 単位で付け替える。
+-- 購読の登録（起動時の再登録も兼ねる upsert）。同じ端末を別ユーザーが使った場合は endpoint 単位で付け替えるが、
+-- 他人の行の付け替えは p256dh・auth の両方が一致する（＝同じ端末の同じ購読を持っている）ときだけ（レビュー P3 L-2）。
 -- 1 人あたり最大 10 端末（古い購読から消す。購読を作り直し続けても行が増え続けないように）。
 create or replace function public.register_push_subscription(
   p_endpoint text, p_p256dh text, p_auth text, p_user_agent text default null)
@@ -1239,6 +1243,11 @@ begin
   if p_endpoint is null or p_endpoint !~ '^https://fcm\.googleapis\.com/' then
     raise exception 'endpoint must be FCM' using errcode = '22023';
   end if;
+  if exists (select 1 from public.push_subscriptions ps
+              where ps.endpoint = p_endpoint and ps.user_id <> v_uid
+                and (ps.p256dh <> p_p256dh or ps.auth <> p_auth)) then
+    raise exception 'subscription belongs to another user' using errcode = '42501';
+  end if;
   insert into public.push_subscriptions (endpoint, p256dh, auth, user_id, family_id, user_agent)
   values (p_endpoint, p_p256dh, p_auth, v_uid, v_family, left(p_user_agent, 200))
   on conflict (endpoint) do update
@@ -1249,6 +1258,83 @@ begin
    where ps.user_id = v_uid
      and ps.id not in (select x.id from public.push_subscriptions x
                         where x.user_id = v_uid order by x.created_at desc, x.id limit 10);
+end
+$$;
+
+-- 一覧を読み込んだ時点（p_seen_at）までを既読にする。未来の値は now() に切り詰め、既読の時刻は戻さない（レビュー P3 L-7）
+create or replace function public.mark_sales_seen(p_seen_at timestamptz)
+returns void
+language sql security definer set search_path = ''
+as $$
+  update public.family_members
+     set last_seen_sales_at = greatest(last_seen_sales_at, least(now(), coalesce(p_seen_at, now())))
+   where user_id = auth.uid()
+$$;
+
+-- チラシの読み取りの別枠の上限（レビュー P3 M-4）。家族合計の上限（p_limit）に加え、チラシは p_flyer_limit 回まで。
+-- 戻り値: {"ok":true,"id","count","flyer_count"} / {"ok":false,"reason":"total"|"flyer","count","flyer_count"}
+create or replace function public.scan_reserve(
+  p_mode text, p_limit integer, p_since timestamptz, p_until timestamptz, p_flyer_limit integer)
+returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_uid    uuid := auth.uid();
+  v_family uuid := public.current_family_id();
+  v_count  integer;
+  v_flyer  integer;
+  v_id     uuid;
+begin
+  if v_uid is null or v_family is null then
+    raise exception 'not a family member' using errcode = '42501';
+  end if;
+  if p_mode is null or p_mode not in ('tag', 'flyer') then
+    raise exception 'invalid mode' using errcode = '22023';
+  end if;
+  if p_limit is null or p_limit not between 1 and 10000
+     or p_flyer_limit is null or p_flyer_limit not between 1 and 10000 then
+    raise exception 'invalid limit' using errcode = '22023';
+  end if;
+  if p_since is null or p_until is null or p_until <= p_since
+     or p_until - p_since > interval '26 hours'
+     or now() < p_since - interval '5 minutes' or now() >= p_until + interval '5 minutes' then
+    raise exception 'invalid window' using errcode = '22023';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('scan_logs:' || v_family::text, 0));
+  select count(*), count(*) filter (where mode = 'flyer') into v_count, v_flyer from public.scan_logs
+   where family_id = v_family and created_at >= p_since and created_at < p_until;
+  if v_count >= p_limit then
+    return jsonb_build_object('ok', false, 'reason', 'total', 'count', v_count, 'flyer_count', v_flyer);
+  end if;
+  if p_mode = 'flyer' and v_flyer >= p_flyer_limit then
+    return jsonb_build_object('ok', false, 'reason', 'flyer', 'count', v_count, 'flyer_count', v_flyer);
+  end if;
+  insert into public.scan_logs (family_id, user_id, mode, ok)
+  values (v_family, v_uid, p_mode, null)
+  returning id into v_id;
+  return jsonb_build_object('ok', true, 'id', v_id, 'count', v_count + 1,
+                            'flyer_count', v_flyer + case when p_mode = 'flyer' then 1 else 0 end);
+end
+$$;
+
+-- テスト通知の間隔制限（30 秒に 1 回。レビュー P3 L-8）。true なら送ってよい
+alter table public.family_members add column last_push_test_at timestamptz;
+create or replace function public.push_test_reserve()
+returns boolean
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  n integer;
+begin
+  if auth.uid() is null then
+    raise exception 'not authenticated' using errcode = '42501';
+  end if;
+  update public.family_members
+     set last_push_test_at = now()
+   where user_id = auth.uid()
+     and (last_push_test_at is null or last_push_test_at < now() - interval '30 seconds');
+  get diagnostics n = row_count;
+  return n > 0;
 end
 $$;
 
@@ -1277,6 +1363,12 @@ grant select, delete on public.push_subscriptions to authenticated;
 grant select         on public.system_heartbeat   to authenticated;
 revoke all on function public.register_push_subscription(text, text, text, text) from anon, public;
 grant execute on function public.register_push_subscription(text, text, text, text) to authenticated;
+revoke all on function public.mark_sales_seen(timestamptz) from anon, public;
+grant execute on function public.mark_sales_seen(timestamptz) to authenticated;
+revoke all on function public.scan_reserve(text, integer, timestamptz, timestamptz, integer) from anon, public;
+grant execute on function public.scan_reserve(text, integer, timestamptz, timestamptz, integer) to authenticated;
+revoke all on function public.push_test_reserve() from anon, public;
+grant execute on function public.push_test_reserve() to authenticated;
 
 commit;
 ```
@@ -1381,6 +1473,8 @@ PostgREST の URL は `restUrl(base, table, params)` で組み立てる（`param
 - `mimeType`: `image/jpeg` | `image/png` | `image/webp`（クライアントは常に JPEG を送る）
 - `data`: base64 文字列長 ≤ **3,500,000**（約 2.6MB。クライアントの縮小ループの終了条件 2.5MB と一致。Netlify の同期 Function のペイロード上限 6MB に十分な余裕。レビュー L-15）。base64 文字種以外を含めば 400。
 
+チラシの別枠（v1.6。レビュー P3 M-4）: `mode = 'flyer'` では 0003 の `scan_reserve` 5 引数版（`p_flyer_limit` = `FLYER_DAILY_LIMIT`、既定 20＝チラシ 10 枚分）で、家族合計の上限と、その内数のチラシの上限を 1 トランザクションで確認する。チラシの上限に達したら 429 `FLYER_DAILY_LIMIT`（値札・POP は引き続き使える）。応答の `usage` に `flyer: {count, limit, remaining}` を付け、S08 はチラシモードで「うちチラシの残り n 回（チラシ約 n/2 枚分）」を表示する。値札は 4 引数版のまま（家族合計だけを数える）。
+
 日次上限の集計期間（レビュー M-1）:
 - Gemini 無料枠の 1 日あたりリクエスト数（RPD）は**太平洋時間 0 時**（JST 17:00、夏時間中は 16:00）にリセットされる。アプリ側の集計も同じ境界にそろえ、「残り回数」と実際の 429 がずれないようにする。
 - `quotaWindow(now)`（純粋関数 `public/js/lib/quota.js`）→ `{ start, resetsAt }`。`Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', … })` で太平洋時間の日付と UTC オフセットを求め、その日の 0 時（`start`）と翌日 0 時（`resetsAt`）を UTC の `Date` で返す（夏時間の切り替えに対応）。Node 22 と Android Chrome はいずれも完全な ICU を持つ。
@@ -1442,11 +1536,11 @@ PostgREST の URL は `restUrl(base, table, params)` で組み立てる（`param
 ```json
 { "ok": true, "results": [ { "endpointHost": "fcm.googleapis.com", "status": 201, "ok": true }, { "endpointHost": "fcm.googleapis.com", "status": 410, "ok": false, "removed": true } ] }
 ```
-購読 0 件は `{ "ok": true, "results": [] }`（クライアントは「この端末は通知未登録です」と表示）。回数制限はクライアント側の 30 秒クールダウンのみ（家族内利用のため。レビュー L-14）。
+購読 0 件は `{ "ok": true, "results": [] }`（クライアントは「この端末は通知未登録です」と表示）。v1.6: クライアント側の 30 秒クールダウンに加え、サーバー側でも `rpc/push_test_reserve`（0003。`family_members.last_push_test_at`）で 30 秒に 1 回に制限し、超えたら 429 `PUSH_TEST_COOLDOWN`（レビュー P3 L-8）。401/403 の購読は `rejected: true`（VAPID の鍵の不一致。購読は消さない）。
 
 ### 4.6 Scheduled `daily-job`
 
-入力なし。手順（全体の時間予算 25 秒。Scheduled Function の実行上限は 30 秒）。各処理は try/catch で独立させ、1 つが失敗しても後続を続ける:
+入力なし。手順（全体の時間予算 25 秒。Scheduled Function の実行上限は 30 秒）。各処理は try/catch で独立させ、1 つが失敗しても後続を続ける。v1.6（レビュー P3 M-3）: REST の各呼び出しのタイムアウトは `min(5 秒, 起動から 28 秒 − 予備 3 秒 − 経過)` とし、足りなければ呼ばずに `BUDGET` を記録する（`budgetRest`）。通知の新しい送信は起動から 15 秒まで（送れなかった数は `unsent`、`error` に `BUDGET`＝部分実施）。`last_result` の記録は起動から 29.5 秒までに行う。`last_result.startedAt`（= `last_run_at`）を記録し、`heartbeatStatus` は両者が食い違えば（最後の実行が記録の前に止まった）`failed`「最後の実行が途中で止まりました」とする。Push サービスの 401/403（VAPID の鍵の不一致）は `rejected` に数え、送信の半数以上なら `error = sale_notify:VAPID_REJECTED`（停止監視に出る。レビュー P3 M-1）:
 1. **[P1] heartbeat**: `PATCH /rest/v1/system_heartbeat?id=eq.1` `{last_run_at: now}`。**DB への書き込みにより Supabase 無料枠の非アクティブ停止を防ぐ**。他の環境変数（VAPID 等）の検証より前に、`SUPABASE_URL` と `SUPABASE_SERVICE_ROLE_KEY` だけで実行する（他の設定不備でも停止防止は効くようにする。レビュー M-8）。この 2 つが無い場合は `console.error('daily-job: SERVER_MISCONFIG')` して終了。
 2. `today = todayJst(now)`。
 3. **[P3] 通知対象の確保**（重複防止。6.2 節）:
@@ -1695,14 +1789,14 @@ RPD の消費: 1 回の読み取りで Gemini を呼ぶのは原則 1 回だが�
 | 項目 | 前提 | GB 秒 / 件数 | クレジット/月 |
 |---|---|---|---|
 | daily-job | 30 回 × 約 4 秒 × 1GB | 120 GB 秒 = 0.033 GB 時 | 約 0.3 |
-| scan | 想定 150 回 × 約 15 秒（Gemini 待ちも課金対象）。上限いっぱい（100 回 × 30 日 = 3,000 回 × 約 15 秒 = 45,000 GB 秒 = 12.5 GB 時）では約 120〜125 | 2,250 GB 秒 = 0.63 GB 時 | 約 6.3（最大 約 120〜125） |
+| scan | 想定 値札 150 回 × 約 15 秒＋チラシ 60 回 × 約 45 秒（Gemini 待ちも課金対象）。v1.6: 上限いっぱい＝チラシ 20 回/日（`FLYER_DAILY_LIMIT`）× 45 秒＋値札 80 回/日（家族合計 100 の残り）× 15 秒 = 2,100 秒/日 × 30 日 = 63,000 GB 秒 = 17.5 GB 時 | 4,950 GB 秒 = 1.4 GB 時 | 約 14（最大 約 175） |
 | push-test | 20 回 × 2 秒 | 40 GB 秒 | 約 0.1 |
 | Web リクエスト | 4 人 × 1 日 5 回起動 × 約 25 ファイル × 30 日 ≒ 1.5 万＋API | 約 2 万件 | 約 4 |
 | 帯域 | 304 応答主体、最大 0.2GB | | 約 4 |
-| **小計（デプロイ以外）** | | | **約 15（scan を上限いっぱいに使う月は約 135）** |
+| **小計（デプロイ以外）** | | | **約 23（scan を上限いっぱいに使う月は約 190）** |
 | 本番デプロイ | 15 × N 回 | | **N=12 で 180** |
 
-→ **通常は本番デプロイが支配的**。デプロイ以外は 20 クレジット未満なので、本番デプロイを月 18 回以内（推奨 12 回以内）に抑えれば収まる。ただし画像読み取りを毎日上限（100 回）まで使い切る月は scan だけで約 120 クレジットになるため、本番デプロイは月 11 回以内（(300 − 135) ÷ 15）にする。上限いっぱいの利用が続く場合は `SCAN_DAILY_LIMIT` を下げる。運用策:
+→ **通常は本番デプロイが支配的**。デプロイ以外は 20 クレジット未満なので、本番デプロイを月 18 回以内（推奨 12 回以内）に抑えれば収まる。ただし画像読み取りを毎日上限（家族合計 100 回、うちチラシ 20 回）まで使い切る月は scan だけで約 175 クレジットになるため、本番デプロイは月 7 回以内（(300 − 190) ÷ 15）にする。v1.5 まではチラシの読み取り時間（1 回 40 秒前後）を見込んでおらず、100 回すべてをチラシに使うと約 330 クレジットで無料枠を超えたため、v1.6 でチラシに別枠の上限を設けた（レビュー P3 M-4）。上限いっぱいの利用が続く場合は `FLYER_DAILY_LIMIT`・`SCAN_DAILY_LIMIT` を下げる。月 1 回、Netlify の使用量画面で Functions の実行時間（GB 時）も確認する。運用策:
   - `netlify.toml` の `[build] ignore` で `public/`・`netlify/`・`netlify.toml` に変更がない push（docs やテスト、SQL のみの変更）はビルドをスキップする。
   - 開発中は `main` 以外のブランチに push し（ブランチデプロイ/Deploy Preview はデプロイクレジット 0。ただし Function 実行の計算は消費）、リリース時だけ `main` にマージする（13章 確定事項5）。
   - クレジットを使い切ると月末まで（Free プランではアカウント内の全サイトが）止まる。このとき daily-job も止まるため、**7 日後に Supabase も停止しうる**（レビュー L-17）。Netlify の使用量画面を月 1 回確認し、あわせて S11 の稼働状況（`system_heartbeat`）を見る。P3 以降は S03 の警告バナーでも気づける。
@@ -1762,8 +1856,11 @@ expected body   : DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27
   3. `sub.toJSON()` の `endpoint`, `keys.p256dh`, `keys.auth` を `rpc/register_push_subscription` へ
 - アプリ起動時: 許可済みなら `getSubscription()` を確認し、あれば再登録（RPC は upsert。`pushsubscriptionchange` 対策を兼ねる）。
 - 解除: `sub.unsubscribe()` → `DELETE push_subscriptions?endpoint=eq.<endpoint>`（endpoint は `URLSearchParams` でエンコードする。レビュー M-4）。
+- v1.6 ログアウト（レビュー P3 M-2）: S11 のログアウトは `ctx.signOut()` で、トークンが有効なうちに端末の購読解除と DB の行の削除を行ってからサインアウトする（失敗してもログアウトは続ける）。トークン失効などによる強制ログアウト（`auth.onSignedOut`）では端末の購読解除だけを行う（行は次の送信で 404/410 になり daily-job が消す）。
+- v1.6 鍵の不一致（レビュー P3 M-1）: 既存の購読の `options.applicationServerKey` が `CONFIG.VAPID_PUBLIC_KEY` と違えば、`enable()` と起動時の `resync()` で解除・削除して今の鍵で作り直す（許可済みなら利用者の操作は不要）。状態表示では鍵違いの購読を「未登録」とする。
+- v1.6: `register_push_subscription` は、他人の行の付け替えを p256dh・auth が両方一致する（＝同じ購読を持つ端末）ときだけ許す（レビュー P3 L-2）。
 - `sw.js`:
-  - `push`: `event.data?.json()` を試み、失敗時は `{title:'セール情報', body:'新しいセール情報があります', url:'/#/sales'}`。`self.registration.showNotification(title, { body, tag, data: { url }, icon: '/icons/icon-192.png', badge: '/icons/badge-72.png' })` を `event.waitUntil` で必ず実行（`userVisibleOnly: true` の約束として、push を受けたら必ず通知を表示する）。
+  - `push`（v1.6: `renotify: true` を付け、同じ tag の置き換えでも音・振動で知らせる。レビュー P3 L-1）: `event.data?.json()` を試み、失敗時は `{title:'セール情報', body:'新しいセール情報があります', url:'/#/sales'}`。`self.registration.showNotification(title, { body, tag, data: { url }, icon: '/icons/icon-192.png', badge: '/icons/badge-72.png' })` を `event.waitUntil` で必ず実行（`userVisibleOnly: true` の約束として、push を受けたら必ず通知を表示する）。
   - `notificationclick`: 既存クライアントがあれば `focus()`＋`navigate(url)`、なければ `clients.openWindow(url)`。v1.5: url は `/#/…` の内部 URL のみ許可（それ以外は `/#/sales`）。制御下にないタブで `navigate` できない場合は `postMessage({type:'navigate'})` で SPA にハッシュを変えさせる。
   - `fetch` ハンドラは置かない（すべてのリクエストはブラウザが直接処理する）。
   - `install` で `skipWaiting()`、`activate` で `clients.claim()`。
@@ -2292,6 +2389,7 @@ node scripts/gen-vapid.mjs
 | `GEMINI_TIMEOUT_MS` | | P2 | 既定 `45000` |
 | `GEMINI_THINKING` | | P2 | 既定 `low`（`off` / `low` / 数値。5.1） |
 | `SCAN_DAILY_LIMIT` | | P2 | 既定 `100`（家族合計・太平洋時間の 1 日あたり）。RPD（Flash Lite は 500）より十分少なく、Netlify クレジット（6.4）にも収まる値 |
+| `FLYER_DAILY_LIMIT` | | P3 | 既定 `20`（チラシの読み取りの別枠。家族合計 `SCAN_DAILY_LIMIT` の内数。上下 2 回撮影でチラシ 10 枚分。6.4） |
 | `VAPID_PUBLIC_KEY` | ○ | P3 | 12.2 |
 | `VAPID_PRIVATE_KEY` | ○ | P3 | 12.2 |
 | `VAPID_SUBJECT` | ○ | P3 | `mailto:<連絡先>` |
@@ -2421,3 +2519,29 @@ node scripts/gen-vapid.mjs
 - 40 品目以上のチラシで Flash Lite が 50 秒の予算内に収まるか。`GEMINI_TIMEOUT` になる場合はストリーミング（`streamGenerateContent`）で途中まで受け取る方式が必要（未実装）。
 - FCM への実送信・Android 実機での通知表示とタップ遷移（`webpush.test.mjs` は RFC 8291 のテストベクタと往復復号で検証済み）。
 - artifact の `sample(...)` の戻り値の形（`{text, truncated}` を前提。文字列が返る場合にも対応）。
+
+---
+
+## 17. P3 コードレビュー対応表（docs/review-p3.md への対応、v1.6）
+
+| ID | 指摘（要約） | 対応 | 反映箇所 |
+|---|---|---|---|
+| M-1 | VAPID の鍵を作り直すと古い購読で通知が全滅し、停止監視にも出ない | 採用 | `push.js`: 購読の `applicationServerKey` を今の公開鍵と比べ（`sameServerKey`）、違えば `enable`・起動時の `resync` で解除・削除して作り直す。状態表示では鍵違いを未登録扱い。`sendWebPush` が 401/403 を `authError` で返し、`runSaleNotify` は `rejected` に数えて半数以上なら `sale_notify:VAPID_REJECTED`（S03 の警告・S11 に「VAPID の鍵が合っていません」）。push-test は `rejected: true`。README の注意書きを修正（6.6、4.5、4.6） |
+| M-2 | ログアウトしても端末に家族の通知が届き続ける | 採用 | `ctx.signOut()`（購読解除＋DB の行削除→サインアウト）。強制ログアウトは端末の解除のみ（6.6） |
+| M-3 | daily-job が 30 秒を超えうる・打ち切り時に前日の「成功」が残る | 採用 | `budgetRest`（残り時間でタイムアウトを縮め、足りなければ `BUDGET`）、送信の開始期限 15 秒、`unsent`、`last_result.startedAt` と `last_run_at` の食い違いを `failed`（4.6、6.3） |
+| M-4 | チラシの読み取り時間を見込むとクレジットが無料枠を超える | 採用（ユーザー指示の方式） | 家族合計 100 回/日は維持し、チラシの別枠 `FLYER_DAILY_LIMIT`（既定 20）を追加（0003 の `scan_reserve` 5 引数版、429 `FLYER_DAILY_LIMIT`、`usage.flyer`、S08 の残り回数表示）。6.4 を再計算（上限いっぱいで約 190、デプロイ月 7 回以内で 300 以内）。月 1 回 Functions の実行時間を確認（4.4、6.4、12.4） |
+| L-1 | 同じ tag の置き換えで通知が鳴らない | 採用 | `renotify: true` |
+| L-2 | endpoint が分かれば他人の購読を付け替えられる | 採用 | 他人の行は p256dh・auth の両方が一致するときだけ付け替え、それ以外は 42501。`push_check.sql` 3c・3d |
+| L-3 | 救済が成功すると完結した JSON でも「切れた」警告 | 採用 | `cut = truncated || !complete` |
+| L-4 | チラシモードで値札を読んだ場合の案内がない | 採用 | `TAG_IN_FLYER_WARNING` を warnings に追加（確認画面に表示） |
+| L-5 | ブランドの有無だけ違う重なりが疑いにもならない | 採用 | ブランドを除いた同一性でも `duplicate_suspect` を判定（統合は従来どおり完全一致のみ） |
+| L-6 | ヘッダのチラシ期間をその場で検証しない | 採用 | 開始 > 終了・62 日超はエラー表示して品目に反映しない |
+| L-7 | 既読化が `now()` で、一覧読み込み後の登録まで既読になる | 採用 | `mark_sales_seen(p_seen_at)`（0003。`greatest(既読, least(now(), p_seen_at))`）、クライアントは一覧の読み込み時刻と読み込んだセールの `created_at` の新しい方（`salesSeenAt`）を渡す |
+| L-8 | push-test にサーバー側の回数制限がない | 採用 | `push_test_reserve()`（30 秒に 1 回）、429 `PUSH_TEST_COOLDOWN` |
+| L-9 | デモで 4 枚の後も追加でき、上書きされる | 採用 | `acceptFlyer` は上限で何もしない、サンプルのボタンも無効化。Playwright `flyer-parts-limit` |
+| L-10 | `focus()` の例外で何も開かない | 採用 | focus の失敗は次のタブへ、なければ `openWindow` |
+| L-11 | 暗号化の予期しない例外も購読を削除する | 採用 | 鍵の不正（base64url・長さ・曲線上の点）だけ gone、他は `failed`（`ENCRYPT`） |
+| L-12 | flyer 無効の構成でも「チラシを選んで」と案内 | 採用 | ビューで `FEATURES` に flyer がなければ「手入力で登録してください」に差し替え |
+| L-13 | チラシの GEMINI_TIMEOUT を救済できない | 採用（一部） | チラシは既定で `thinkingLevel: "minimal"`（未対応なら thinking を外して再試行）。ストリーミング（`streamGenerateContent`）は実機で時間を確認してから判断するため見送り（16 章の未確認事項に残す） |
+
+テストの抜け T-1〜T-9 はすべて追加した: `tests/flyer.test.mjs`（T-1・T-7）、`tests/sw.test.mjs`（新規。sw.js を self のモックで実行。T-2）、`tests/push-client.test.mjs`（push.js をモックの navigator で実行。T-3）、`tests/daily-job-handler.test.mjs`（T-4・T-5）、`supabase/checks/push_check.sql` 2h・3c・3d（T-6。SQL は手動確認）、`scripts/demo-screenshots.mjs` の `flyer-parts-limit`（T-8。ビューは Playwright で確認）、`tests/sale.test.mjs`（T-9）。

@@ -144,8 +144,9 @@ export async function createVapidJwt({ audience, subject, privateKey, nowSec, tt
  * @param {{subscription:{endpoint:string, p256dh:string, auth:string}, payload:object|string,
  *          vapid:{publicKey:string, privateKey:CryptoKey, subject:string}, fetchImpl:Function,
  *          nowSec?:number, ttl?:number, urgency?:'very-low'|'low'|'normal'|'high', topic?:string, timeoutMs?:number}} o
- * @returns {Promise<{ok:boolean, status:number, gone:boolean, skipped?:boolean, error?:string}>}
- *   gone: 404/410（購読が無効）または鍵が壊れていて暗号化できない → 購読を削除してよい
+ * @returns {Promise<{ok:boolean, status:number, gone:boolean, authError?:boolean, skipped?:boolean, error?:string}>}
+ *   gone: 404/410（購読が無効）または購読の鍵が壊れていて暗号化できない → 購読を削除してよい
+ *   authError: 401/403（VAPID の鍵が購読と合わない・JWT が不正。設定の不備。レビュー P3 M-1）
  */
 export async function sendWebPush({
   subscription, payload, vapid, fetchImpl, nowSec = Date.now() / 1000, ttl = 86400, urgency = 'normal', topic, timeoutMs = PUSH_TIMEOUT_MS,
@@ -156,11 +157,23 @@ export async function sendWebPush({
   const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
   const plaintext = enc.encode(text);
   if (plaintext.length > MAX_PLAINTEXT_BYTES) throw new RangeError('payload too large');
-  let body;
+  // 購読の鍵が不正（base64url でない・長さ違い・曲線上にない点）なら購読を消してよい。
+  // それ以外の暗号化の例外（WebCrypto の一時的な不具合等）は購読を消さない（レビュー P3 L-11）
+  let uaPublic;
+  let authSecret;
   try {
-    body = await encryptAes128gcm({ plaintext, uaPublic: b64urlToBytes(subscription.p256dh), authSecret: b64urlToBytes(subscription.auth) });
+    uaPublic = b64urlToBytes(subscription.p256dh);
+    authSecret = b64urlToBytes(subscription.auth);
+    if (uaPublic.length !== 65 || uaPublic[0] !== 0x04 || authSecret.length !== 16) throw new TypeError('length');
+    await subtle.importKey('raw', uaPublic, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
   } catch {
     return { ok: false, status: 0, gone: true, error: 'INVALID_SUBSCRIPTION' };
+  }
+  let body;
+  try {
+    body = await encryptAes128gcm({ plaintext, uaPublic, authSecret });
+  } catch {
+    return { ok: false, status: 0, gone: false, error: 'ENCRYPT' };
   }
   const jwt = await createVapidJwt({ audience: new URL(endpoint).origin, subject: vapid.subject, privateKey: vapid.privateKey, nowSec });
   const headers = {
@@ -185,7 +198,9 @@ export async function sendWebPush({
   } catch {
     /* 本文は使わない */
   }
-  return { ok: res.status >= 200 && res.status < 300, status: res.status, gone: res.status === 404 || res.status === 410 };
+  const out = { ok: res.status >= 200 && res.status < 300, status: res.status, gone: res.status === 404 || res.status === 410 };
+  if (res.status === 401 || res.status === 403) out.authError = true;
+  return out;
 }
 
 /** 同時実行数を制限して map する（Push の同時送信 6 本） */

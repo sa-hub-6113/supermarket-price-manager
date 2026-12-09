@@ -3,7 +3,7 @@
 import { h, replace } from '../ui/dom.js';
 import { pageHeader, field, spinner, withBusy } from '../ui/components.js';
 import { prepareImage } from '../image.js';
-import { quotaWindow, formatResetTimeJst, currentUsage } from '../lib/quota.js';
+import { quotaWindow, formatResetTimeJst, currentUsage, currentFlyerUsage } from '../lib/quota.js';
 import { ScanError, EXHAUSTED_CODES, SCAN_MESSAGES } from '../lib/scan-errors.js';
 import { smallImageWarning } from '../lib/image-size.js';
 import { MAX_FLYER_PARTS } from '../lib/flyer.js';
@@ -11,6 +11,8 @@ import { appendFlyerPart } from '../lib/scan-review.js';
 import { formatMd } from '../lib/date.js';
 
 export const REVIEW_KEY = 'scan.review';
+/** チラシを使えない構成（FEATURES に 'flyer' なし）での案内（レビュー P3 L-12） */
+export const FLYER_DISABLED_MESSAGE = 'チラシは品目が多いため、値札・POP の読み取りでは読み切れません。手入力で登録してください';
 export const USAGE_KEY = 'scan.usage';
 const LAST_STORE_KEY = 'scan.lastStore';
 
@@ -81,6 +83,7 @@ export function render(container, params, ctx) {
     renderGuide();
     renderDraft();
     renderSizeWarning();
+    renderUsage();
     if (!available) renderUnavailable();
     updateButton();
   }
@@ -147,6 +150,11 @@ export function render(container, params, ctx) {
     return currentUsage(ctx.storage.get(USAGE_KEY), new Date());
   }
 
+  /** チラシの別枠の残り（家族合計の内数。レビュー P3 M-4） */
+  function flyerUsageNow() {
+    return currentFlyerUsage(ctx.storage.get(USAGE_KEY), new Date());
+  }
+
   function renderUsage() {
     const u = usageNow();
     if (!u) {
@@ -155,12 +163,24 @@ export function render(container, params, ctx) {
       return;
     }
     usageBox.hidden = false;
-    replace(usageBox, `今日の残り（目安）: ${u.remaining} 回 / ${u.limit} 回（${formatResetTimeJst(u.resetsAt)} 頃リセット）`);
+    const f = mode === 'flyer' ? flyerUsageNow() : null;
+    replace(usageBox,
+      `今日の残り（目安）: ${u.remaining} 回 / ${u.limit} 回（${formatResetTimeJst(u.resetsAt)} 頃リセット）`,
+      f ? h('br') : null,
+      f ? `うちチラシの残り: ${f.remaining} 回 / ${f.limit} 回（上下 2 回撮影でチラシ約 ${Math.floor(f.remaining / 2)} 枚分）` : null);
+  }
+
+  /** 使い切ったか（チラシモードではチラシの別枠も見る） */
+  function exhaustedCode() {
+    const u = usageNow();
+    if (u && u.exhausted) return 'DAILY_LIMIT';
+    const f = mode === 'flyer' ? flyerUsageNow() : null;
+    if (f && f.exhausted) return 'FLYER_DAILY_LIMIT';
+    return null;
   }
 
   function exhausted() {
-    const u = usageNow();
-    return Boolean(u && u.exhausted);
+    return Boolean(exhaustedCode());
   }
 
   function updateButton() {
@@ -169,6 +189,7 @@ export function render(container, params, ctx) {
     replace(scanBtn, !statusKnown ? '確認中…' : d ? `${partsOf(d) + 1}枚目を読み取る` : '読み取る');
     scanBtn.disabled = !statusKnown || !available || !file || exhausted() || Boolean(full);
     if (exhausted()) showExhausted();
+    else if (status.querySelector?.('.exhausted-box')) replace(status);
   }
 
   function manualButton() {
@@ -177,10 +198,11 @@ export function render(container, params, ctx) {
   }
 
   function showExhausted() {
-    const u = usageNow();
+    const u = usageNow() ?? flyerUsageNow();
     const when = u ? formatResetTimeJst(u.resetsAt) : '';
-    replace(status, h('div', { class: 'card error-box' },
-      h('p', null, `${SCAN_MESSAGES.DAILY_LIMIT}${when ? `（${when} 頃から再び使えます）` : ''}`),
+    const code = exhaustedCode() ?? 'DAILY_LIMIT';
+    replace(status, h('div', { class: 'card error-box exhausted-box' },
+      h('p', null, `${SCAN_MESSAGES[code]}${when ? `（${when} 頃から再び使えます）` : ''}`),
       h('p', { class: 'muted' }, '回数は目安です。管理者が上限を変えた場合などは「それでも試す」で確認できます。'),
       h('div', { class: 'actions' },
         // 端末に保存した「残り 0 回」を消して 1 回送る（サーバーの usage で上書きされる。レビュー P2 L-7）
@@ -216,7 +238,7 @@ export function render(container, params, ctx) {
       return;
     }
     replace(status, h('div', { class: 'card error-box', role: 'alert' },
-      h('p', null, err.userMessage),
+      h('p', null, err.code === 'FLYER_IN_TAG_MODE' && !flyerEnabled ? FLYER_DISABLED_MESSAGE : err.userMessage),
       err.code === 'GEMINI_TRUNCATED' && mode === 'tag' && flyerEnabled ? h('p', { class: 'muted' }, 'チラシの場合は「チラシ」を選び、上下半分ずつ撮ってください。') : null,
       h('div', { class: 'actions' },
         err.retryable ? h('button', { type: 'button', class: 'btn primary', onClick: runScan }, 'もう一度') : null,
@@ -260,7 +282,12 @@ export function render(container, params, ctx) {
 
   function storeUsage(usage) {
     if (usage && Number.isInteger(usage.limit) && Number.isInteger(usage.remaining) && usage.resetsAt) {
-      ctx.storage.set(USAGE_KEY, { remaining: usage.remaining, limit: usage.limit, resetsAt: usage.resetsAt });
+      const prev = ctx.storage.get(USAGE_KEY);
+      // チラシの別枠は、チラシの応答にだけ入る。値札の応答では直前のチラシの値を（同じ集計期間なら）引き継ぐ
+      const flyer = usage.flyer && Number.isInteger(usage.flyer.limit) && Number.isInteger(usage.flyer.remaining)
+        ? { remaining: usage.flyer.remaining, limit: usage.flyer.limit }
+        : (prev?.resetsAt === usage.resetsAt ? prev?.flyer ?? null : null);
+      ctx.storage.set(USAGE_KEY, { remaining: usage.remaining, limit: usage.limit, resetsAt: usage.resetsAt, ...(flyer ? { flyer } : {}) });
     }
   }
 
@@ -276,7 +303,12 @@ export function render(container, params, ctx) {
    */
   function acceptFlyer(result, source, storeId) {
     const d = flyerDraft(ctx);
-    if (d && partsOf(d) < MAX_FLYER_PARTS) {
+    if (d && partsOf(d) >= MAX_FLYER_PARTS) {
+      // 上限に達したドラフトを 1 枚目で上書きしない（レビュー P3 L-9）
+      ctx.toast(`写真は ${MAX_FLYER_PARTS} 枚までです。確認画面へ進んでください`, 'error');
+      return partsOf(d);
+    }
+    if (d) {
       const r = appendFlyerPart(d, result, { products: state.data.products, aliases: state.data.aliases });
       if (source === 'sample') r.review.source = 'sample';
       ctx.session.set(REVIEW_KEY, r.review);
@@ -371,7 +403,17 @@ export function render(container, params, ctx) {
       if (!alive) return;
       if (e instanceof ScanError) {
         if (e.usage) storeUsage(e.usage);
-        if (EXHAUSTED_CODES.has(e.code)) {
+        if (e.code === 'FLYER_DAILY_LIMIT') {
+          // チラシの別枠だけを 0 にする（値札・POP は引き続き使える）
+          const cur = ctx.storage.get(USAGE_KEY) ?? {};
+          const u = e.usage;
+          ctx.storage.set(USAGE_KEY, {
+            remaining: Number.isInteger(u?.remaining) ? u.remaining : (cur.remaining ?? 1),
+            limit: Number.isInteger(u?.limit) ? u.limit : (cur.limit ?? 0),
+            resetsAt: u?.resetsAt ?? cur.resetsAt ?? quotaWindow(new Date()).resetsAt.toISOString(),
+            flyer: { remaining: 0, limit: Number.isInteger(u?.flyer?.limit) ? u.flyer.limit : (cur.flyer?.limit ?? 0) },
+          });
+        } else if (EXHAUSTED_CODES.has(e.code)) {
           const u = e.usage;
           ctx.storage.set(USAGE_KEY, {
             remaining: 0,
@@ -428,9 +470,9 @@ export function render(container, params, ctx) {
           : 'サンプルの読み取り結果で、確認・修正画面を試せます。'),
         d ? null : h('div', { class: 'field' }, h('label', { for: 'scan-store-sample' }, '店舗'), sampleStoreSelect()),
         d ? h('p', { class: 'muted' }, `読み取り済み: ${parts}枚・${d.result.items.length}件（店舗: ${state.storeName(d.storeId)}）`) : null,
-        h('button', { type: 'button', class: 'btn primary block', onClick: useSample },
+        h('button', { type: 'button', class: 'btn primary block', onClick: useSample, disabled: mode === 'flyer' && parts >= MAX_FLYER_PARTS },
           mode === 'flyer'
-            ? (parts === 0 ? 'サンプルのチラシ（上半分）で試す' : 'サンプルのチラシ（下半分）を追加')
+            ? (parts === 0 ? 'サンプルのチラシ（上半分）で試す' : parts >= MAX_FLYER_PARTS ? `写真は ${MAX_FLYER_PARTS} 枚までです` : 'サンプルのチラシ（下半分）を追加')
             : 'サンプルの読み取り結果で試す'),
         d ? h('a', { class: 'btn secondary block', href: '#/scan/review' }, '確認へ進む') : null,
       ];

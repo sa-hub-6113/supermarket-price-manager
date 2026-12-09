@@ -11,9 +11,26 @@ import { parseContentRangeTotal } from '../../public/js/lib/rest-errors.js';
 /** このフェーズで実装済みの処理（順に実行する） */
 export const IMPLEMENTED_FEATURES = ['heartbeat', 'sale_notify', 'scan_cleanup'];
 
-/** 全体の時間予算（Scheduled Function の上限 30 秒）。通知の送信はこの手前で打ち切る */
-export const JOB_BUDGET_MS = 25_000;
-export const NOTIFY_DEADLINE_MS = 20_000;
+/**
+ * 時間予算（Scheduled Function の上限 30 秒。レビュー P3 M-3）
+ * - 各処理の REST 呼び出しは、起動から STEP_END_MS − 予備 3 秒（= 25 秒）までに収まるタイムアウトで行う。収まらなければ行わず BUDGET
+ * - 通知の新しい送信は起動から NOTIFY_DEADLINE_MS まで（1 件 5 秒なので遅くとも 20 秒で終わる）
+ * - 最後の last_result の記録は起動から FINAL_END_MS までに終える
+ */
+export const STEP_END_MS = 28_000;
+export const STEP_RESERVE_MS = 3_000;
+export const NOTIFY_DEADLINE_MS = 15_000;
+export const FINAL_END_MS = 29_500;
+const REST_TIMEOUT_MS = 5_000;
+
+/** 残り時間に合わせたタイムアウトで呼ぶ REST（残りが足りなければ呼ばずに BUDGET） */
+export function budgetRest(rest, now, endAt, reserveMs = STEP_RESERVE_MS) {
+  return (table, opts = {}) => {
+    const t = Math.min(opts.timeoutMs ?? REST_TIMEOUT_MS, endAt - now().getTime() - reserveMs);
+    if (t < 300) return Promise.reject(Object.assign(new Error('budget'), { code: 'BUDGET' }));
+    return rest(table, { ...opts, timeoutMs: t });
+  };
+}
 
 /** scan_logs の保持日数 */
 export const SCAN_LOG_RETENTION_DAYS = 30;
@@ -40,7 +57,8 @@ export function createDailyJobHandler(deps) {
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
       });
     }
-    const rest = adminRest(key, { supabaseUrl, fetch: deps.fetch });
+    const raw = adminRest(key, { supabaseUrl, fetch: deps.fetch });
+    const rest = budgetRest(raw, deps.now, started.getTime() + STEP_END_MS);
     const requested = parseFeatures(deps.env?.FEATURES);
     const features = IMPLEMENTED_FEATURES.filter((f) => requested.has(f));
     const skipped = [...requested].filter((f) => !IMPLEMENTED_FEATURES.includes(f));
@@ -93,6 +111,8 @@ export function createDailyJobHandler(deps) {
 
     const summary = {
       ok: errors.length === 0,
+      // last_run_at と同じ値。食い違っていれば、その実行は last_result を書く前に止まった（heartbeat.js が failed と判定）
+      startedAt: started.toISOString(),
       features,
       skipped,
       claimed: notify?.claimed ?? null,
@@ -100,14 +120,16 @@ export function createDailyJobHandler(deps) {
       sent: notify?.sent ?? null,
       gone: notify?.gone ?? null,
       failed: notify?.failed ?? null,
+      rejected: notify?.rejected ?? null,
+      unsent: notify?.unsent ?? null,
       scanLogsDeleted,
       ms: deps.now().getTime() - started.getTime(),
       error: errors.length ? errors.join(';') : null,
     };
 
-    // 最終結果を記録（停止監視用）
+    // 最終結果を記録（停止監視用。予算の残りで必ず試みる）
     try {
-      const r = await rest('system_heartbeat', {
+      const r = await budgetRest(raw, deps.now, started.getTime() + FINAL_END_MS, 0)('system_heartbeat', {
         method: 'PATCH',
         params: { id: 'eq.1' },
         body: { last_result: summary },

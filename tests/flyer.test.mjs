@@ -191,7 +191,7 @@ test('/api/scan: MAX_TOKENS でも読めた品目を返し、scan_logs は成功
   const f = createMockFetch([
     { method: 'GET', url: 'https://p.supabase.co/auth/v1/user', respond: () => ({ status: 200, body: { id: 'u1' } }) },
     { method: 'GET', url: /family_members/, respond: () => ({ status: 200, body: [{ family_id: 'f1', role: 'member' }] }) },
-    { method: 'POST', url: /rpc\/scan_reserve$/, respond: () => ({ status: 200, body: { ok: true, id: 'r1', count: 5 } }) },
+    { method: 'POST', url: /rpc\/scan_reserve$/, respond: () => ({ status: 200, body: { ok: true, id: 'r1', count: 5, flyer_count: 3 } }) },
     { method: 'POST', url: /rpc\/scan_finish$/, respond: (c) => { finished.push(c.json); return { status: 204 }; } },
     { method: 'POST', url: /generativelanguage/, respond: () => ({ status: 200, body: { candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text }] } }] } }) },
   ]);
@@ -201,6 +201,7 @@ test('/api/scan: MAX_TOKENS でも読めた品目を返し、scan_logs は成功
   const body = await res.json();
   assert.equal(res.status, 200);
   assert.equal(body.result.truncated, true);
+  assert.deepEqual(body.usage.flyer, { count: 3, limit: 20, remaining: 17 }); // チラシの別枠（M-4）
   assert.deepEqual(body.result.items.map((x) => x.name), ['白菜']);
   assert.deepEqual(finished[0], { p_id: 'r1', p_ok: true, p_error_code: null });
   assert.ok(log.lines.some(([, l]) => l.includes('truncated')));
@@ -219,4 +220,41 @@ test('/api/scan: MAX_TOKENS でも読めた品目を返し、scan_logs は成功
   assert.equal(res2.status, 422);
   assert.equal((await res2.json()).error.code, 'FLYER_IN_TAG_MODE');
   assert.deepEqual(finished[1], { p_id: 'r2', p_ok: false, p_error_code: 'FLYER_IN_TAG_MODE' });
+});
+
+// ---------------- レビュー P3: L-3・L-4・L-5・T-1・T-7 ----------------
+import { TAG_IN_FLYER_WARNING } from '../public/js/lib/scan-parse.js';
+
+test('[L-3/T-1] JSON の後ろ・前の説明文で parse に失敗しただけなら「切れた」扱いにしない', () => {
+  const body = JSON.stringify({ image_kind: 'flyer', items: [it('白菜', 198)] });
+  for (const text of [`${body}\n以上です。`, `読み取り結果です:\n${body}`, `\`\`\`json\n${body}\n\`\`\`\n補足: 1件`]) {
+    const r = flyer(text);
+    assert.equal(r.ok, true, text);
+    assert.equal(r.result.truncated, false, text);
+    assert.ok(!r.result.warnings.some((w) => w.includes('途中で切れた')), text);
+  }
+  // 本当に切れていれば truncated
+  assert.equal(flyer(body.slice(0, -3)).result?.truncated ?? true, true);
+  // トップレベルが配列・空・文字列中の括弧
+  assert.deepEqual(flyer('[{"name":"a"}]'), { ok: false, code: 'PARSE_ERROR' });
+  assert.equal(salvageJson('{"items":[{"name":"a]}{","price_incl_tax":1},{"name":"b\\\\"}],"x":').root.items.length, 2);
+});
+
+test('[L-4] チラシモードで値札・POP が読まれたら案内の警告', () => {
+  const r = flyer(JSON.stringify({ image_kind: 'price_tag', items: [it('白菜', 198)] }));
+  assert.ok(r.result.warnings.includes(TAG_IN_FLYER_WARNING));
+  assert.ok(!flyer(JSON.stringify({ image_kind: 'flyer', items: [it('白菜', 198)] })).result.warnings.includes(TAG_IN_FLYER_WARNING));
+});
+
+test('[L-5/T-7] ブランドの有無だけが違う重なりは duplicate_suspect。2 枚目にだけ期間があれば 1 枚目へ引き継ぐ', () => {
+  const top = { ...part([it('明治おいしい牛乳', 198, { brand: '明治', quantity: 1, unit: 'L' })]), parts: 1 };
+  const bottom = part([it('おいしい牛乳', 198, { quantity: 1, unit: 'L' })], ['12/10', '12/12']);
+  const m = mergeFlyerResults(top, bottom);
+  assert.equal(m.result.items.length, 2);
+  assert.ok(m.result.items[1].flags.includes('duplicate_suspect'));
+  assert.equal(m.result.items[0].saleStart, '2026-12-10'); // 1 枚目の品目にも 2 枚目の期間
+  assert.equal(m.result.items[1].saleStart, '2026-12-10');
+  // サイズが違えば疑いにしない
+  const m2 = mergeFlyerResults(top, part([it('おいしい牛乳', 118, { quantity: 450, unit: 'ml' })]));
+  assert.ok(!m2.result.items[1].flags.includes('duplicate_suspect'));
 });

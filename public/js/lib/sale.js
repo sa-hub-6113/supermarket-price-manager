@@ -42,6 +42,21 @@ export function isUnseen(sale, { lastSeenAt, myUserId, today }) {
   return Date.parse(sale.created_at ?? '') > seen;
 }
 
+/**
+ * 既読にする時刻: 一覧の読み込み時刻（端末の時計）と、読み込んだセールの created_at（サーバーの時計）の新しい方。
+ * 端末の時計が遅れていても、表示したセールは既読になる。サーバーは未来の値を now() に切り詰める（レビュー P3 L-7）
+ * @returns {string|undefined} ISO（Z 形式）
+ */
+export function salesSeenAt(prices, loadedAtIso) {
+  let t = Date.parse(loadedAtIso ?? '');
+  for (const p of prices || []) {
+    if (p.kind !== 'sale') continue;
+    const c = Date.parse(p.created_at ?? '');
+    if (Number.isFinite(c) && !(c <= t)) t = c;
+  }
+  return Number.isFinite(t) ? new Date(t).toISOString() : undefined;
+}
+
 /** 未読のセール件数（タブのバッジ・S03 のバナー） */
 export function unseenCount(sales, opts) {
   let n = 0;

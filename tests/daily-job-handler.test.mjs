@@ -287,3 +287,120 @@ test('[P3] ダイジェストの文面: 家族ごと・割引率（同じ店の�
   assert.equal(items[1].discountRate, null); // 別の店の通常価格とは比べない
   assert.ok(sub.endpoint && env.VAPID_PUBLIC_KEY && b64urlToBytes(env.VAPID_PUBLIC_KEY).length === 65);
 });
+
+// ---------------- レビュー P3: M-1・M-3・T-4・T-5 ----------------
+import { runSaleNotify } from '../netlify/lib/sale-notify.mjs';
+import { budgetRest, STEP_END_MS, FINAL_END_MS } from '../netlify/lib/daily-job-handler.mjs';
+import { heartbeatStatus, describeHeartbeat } from '../public/js/lib/heartbeat.js';
+
+test('[M-1] 送信の半数以上が 401/403 なら sale_notify:VAPID_REJECTED（停止監視に出る）。購読は消さない', async () => {
+  const env = { ...baseEnv, FEATURES: 'heartbeat,sale_notify', ...(await vapidEnv()) };
+  const subs = [await makeSub('s1', undefined, { family_id: FAM1 }), await makeSub('s2', undefined, { family_id: FAM1 })];
+  const f = await notifyWorld({ claimed: [claimRow('a', FAM1, 'p1', 'A', 200)], subs, pushStatus: () => 403 });
+  const { body } = await run(env, f);
+  assert.equal(body.ok, false);
+  assert.equal(body.error, 'sale_notify:VAPID_REJECTED');
+  assert.deepEqual([body.sent, body.rejected, body.failed, body.gone], [0, 2, 0, 0]);
+  assert.ok(!f.calls.some((c) => c.method === 'DELETE'));
+  const last = f.calls.at(-1).json.last_result;
+  assert.equal(heartbeatStatus({ last_run_at: last.startedAt, last_result: last }, new Date(NOW.getTime() + 60e3)), 'failed');
+  assert.match(describeHeartbeat({ last_run_at: last.startedAt, last_result: last }, new Date(NOW.getTime() + 60e3)).detail, /VAPID の鍵が合っていません/);
+  // 一部（半数未満）だけなら ok のまま、rejected に数える
+  const subs3 = [...subs, await makeSub('s3', undefined, { family_id: FAM1 }), await makeSub('s4', undefined, { family_id: FAM1 })];
+  const f2 = await notifyWorld({ claimed: [claimRow('a', FAM1, 'p1', 'A', 200)], subs: subs3, pushStatus: (c) => (c.url.endsWith('/s1') ? 401 : 201) });
+  const r2 = (await run(env, f2)).body;
+  assert.equal(r2.ok, true);
+  assert.deepEqual([r2.sent, r2.rejected], [3, 1]);
+});
+
+test('[M-3] last_result に startedAt（= last_run_at）を記録。食い違い（途中で止まった）なら failed', async () => {
+  const f = okFetch();
+  await run(baseEnv, f);
+  const hb = f.calls[0].json.last_run_at;
+  const last = f.calls.at(-1).json.last_result;
+  assert.equal(last.startedAt, hb);
+  const now = new Date('2026-12-08T00:00:00Z');
+  assert.equal(heartbeatStatus({ last_run_at: '2026-12-07T22:00:00.000+00:00', last_result: { ok: true, startedAt: '2026-12-07T22:00:00.000Z' } }, now), 'ok');
+  const stuck = { last_run_at: '2026-12-07T22:00:00Z', last_result: { ok: true, startedAt: '2026-12-06T22:00:00.000Z' } };
+  assert.equal(heartbeatStatus(stuck, now), 'failed');
+  assert.match(describeHeartbeat(stuck, now).text, /最後の実行が途中で止まりました/);
+  // startedAt のない古い last_result（P2 以前）は判定に使わない
+  assert.equal(heartbeatStatus({ last_run_at: '2026-12-07T22:00:00Z', last_result: { ok: true } }, now), 'ok');
+});
+
+test('[M-3] budgetRest: 残り時間に合わせてタイムアウトを縮め、足りなければ呼ばずに BUDGET', async () => {
+  let t = 0;
+  const seen = [];
+  const rest = budgetRest(async (table, o) => { seen.push(o.timeoutMs); return { ok: true }; }, () => new Date(t), 10_000);
+  await rest('x');
+  t = 5_000;
+  await rest('x');
+  t = 6_800;
+  await assert.rejects(rest('x'), (e) => e.code === 'BUDGET');
+  assert.deepEqual(seen, [5000, 2000]);
+});
+
+test('[M-3] 遅い Supabase でも 30 秒以内に終え、last_result を「部分実施」で書く', async () => {
+  const env = { ...baseEnv, FEATURES: 'heartbeat,sale_notify,scan_cleanup', ...(await vapidEnv()) };
+  let t = NOW.getTime();
+  const subs = Array.from({ length: 3 }, () => null);
+  for (let i = 0; i < subs.length; i++) subs[i] = await makeSub(`s${i}`, undefined, { family_id: FAM1 });
+  const inner = await notifyWorld({ claimed: [claimRow('a', FAM1, 'p1', 'A', 200)], subs });
+  // すべての呼び出しが 4.5 秒かかる（タイムアウトはせず、時計だけ進める）
+  const slow = async (url, init) => { t += 4500; return inner(url, init); };
+  slow.calls = inner.calls;
+  const h = createDailyJobHandler({ env, fetch: slow, now: () => new Date(t), log: createLog() });
+  const body = await (await h()).json();
+  const last = inner.calls.at(-1);
+  assert.ok(last.json?.last_result, 'last_result を書く');
+  assert.ok(t - NOW.getTime() <= FINAL_END_MS + 4500, `経過 ${t - NOW.getTime()}ms`);
+  assert.equal(body.ok, false);
+  assert.match(body.error, /BUDGET/);
+  assert.ok(STEP_END_MS < 30_000);
+});
+
+test('[T-4] runSaleNotify: 送信期限を過ぎたら残りは送らず unsent・BUDGET。参照の失敗は確保後でも error', async () => {
+  const env = await vapidEnv();
+  let t = 0;
+  const subs = [];
+  for (let i = 0; i < 8; i++) subs.push(await makeSub(`s${i}`, undefined, { family_id: FAM1 }));
+  const f = await notifyWorld({ claimed: [claimRow('a', FAM1, 'p1', 'A', 200)], subs, pushStatus: () => { t += 1000; return 201; } });
+  const { adminRest } = await import('../netlify/lib/supabase.mjs');
+  const rest = adminRest('sb_secret_x', { supabaseUrl: 'https://p.supabase.co', fetch: f });
+  const r = await runSaleNotify({ rest, env, fetch: f, now: () => new Date(t), deadline: 500, log: createLog() });
+  assert.ok(r.unsent > 0 && r.sent > 0, JSON.stringify(r));
+  assert.equal(r.sent + r.unsent, 8);
+  assert.equal(r.sent, 6); // 同時 6 本は期限前に開始済み
+  assert.equal(r.error, 'BUDGET');
+  // 参照の失敗（確保後）
+  const f2 = createMockFetch([
+    { method: 'PATCH', url: /\/rest\/v1\/prices\?/, respond: () => ({ status: 200, body: [claimRow('a', FAM1, 'p1', 'A', 200)] }) },
+    { method: 'GET', url: /\/rest\/v1\/products\?/, respond: () => ({ status: 500, body: {} }) },
+    { method: 'GET', respond: () => ({ status: 200, body: [] }) },
+  ]);
+  const r2 = await runSaleNotify({ rest: adminRest('k', { supabaseUrl: 'https://p.supabase.co', fetch: f2 }), env, fetch: f2, now: () => new Date(0), deadline: 1e9 });
+  assert.equal(r2.claimed, 1);
+  assert.equal(r2.error, 'products:HTTP_500');
+});
+
+test('[T-4] runSaleNotify: 100 件を超える参照は 100 件ずつに分割、ダイジェストは 3000 バイト以内', async () => {
+  const env = await vapidEnv();
+  const claimed = Array.from({ length: 230 }, (_, i) => claimRow(`c${i}`, FAM1, `p${i}`, 'A', 100 + i));
+  const sub = await makeSub('s1', undefined, { family_id: FAM1 });
+  const prodCalls = [];
+  const f = createMockFetch([
+    { method: 'PATCH', url: /\/rest\/v1\/prices\?/, respond: () => ({ status: 200, body: claimed }) },
+    { method: 'GET', url: /\/rest\/v1\/products\?/, respond: (c) => { const ids = new URL(c.url).searchParams.get('id').slice(4, -1).split(','); prodCalls.push(ids.length); return { status: 200, body: ids.map((id) => ({ id, name: `${'とても長い商品名'.repeat(4)}${id}` })) }; } },
+    { method: 'GET', url: /\/rest\/v1\/stores\?/, respond: () => ({ status: 200, body: [{ id: 'A', name: 'A店' }] }) },
+    { method: 'GET', url: /\/rest\/v1\/prices\?/, respond: () => ({ status: 200, body: [] }) },
+    { method: 'GET', url: /\/rest\/v1\/push_subscriptions\?/, respond: () => ({ status: 200, body: [sub] }) },
+    { method: 'POST', url: /fcm/, respond: () => ({ status: 201 }) },
+  ]);
+  const { adminRest } = await import('../netlify/lib/supabase.mjs');
+  const r = await runSaleNotify({ rest: adminRest('k', { supabaseUrl: 'https://p.supabase.co', fetch: f }), env, fetch: f, now: () => new Date(0), deadline: 1e9 });
+  assert.deepEqual(prodCalls, [100, 100, 30]);
+  assert.equal(r.sent, 1);
+  assert.equal(r.error, null);
+  const push = f.calls.find((c) => c.url.includes('fcm'));
+  assert.ok(push.body.length <= 3000 + 86 + 17);
+});

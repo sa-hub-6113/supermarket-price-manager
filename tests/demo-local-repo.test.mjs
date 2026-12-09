@@ -447,3 +447,18 @@ test('[P3] sample scanner（チラシ）: sample(...) を default で呼び {tex
   assert.equal((await s3.scan({ mode: 'flyer', image: { blob }, today: TODAY })).result.items.length, 2);
   assert.equal(tagCalls[1].modelTier, 'default');
 });
+
+test('[L-7] markSalesSeen(seenAt): 読み込んだ時点まで既読。それ以降に登録されたセールは未読のまま。時刻は戻さず、未来は今に切り詰め', async () => {
+  let t = NOW.getTime();
+  const { repo } = makeRepo({ seed: createSeed, now: () => new Date(t) });
+  const me = async () => (await repo.listMembers()).find((m) => m.user_id === DEMO_USER.id).last_seen_sales_at;
+  await repo.markSalesSeen('2026-12-09T02:00:00.000Z');
+  assert.equal(await me(), '2026-12-09T02:00:00.000Z');
+  await repo.markSalesSeen('2026-12-01T00:00:00.000Z');
+  assert.equal(await me(), '2026-12-09T02:00:00.000Z');
+  await repo.markSalesSeen('2030-01-01T00:00:00.000Z');
+  assert.equal(await me(), NOW.toISOString());
+  t += 60_000;
+  await repo.markSalesSeen();
+  assert.equal(await me(), new Date(t).toISOString());
+});

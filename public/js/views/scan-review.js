@@ -11,7 +11,9 @@ import {
   buildSavePlan, executeSavePlan, summarizeSave, candidateLabel, packMemo, FLAG_LABELS, applyPeriod, needsPeriod,
 } from '../lib/scan-review.js';
 import { MAX_FLYER_PARTS } from '../lib/flyer.js';
-import { REVIEW_KEY } from './scan.js';
+import { REVIEW_KEY, FLYER_DISABLED_MESSAGE } from './scan.js';
+import { FLYER_IN_TAG_WARNING } from '../lib/scan-parse.js';
+import { diffDays } from '../lib/date.js';
 
 const NEW = '__new__';
 
@@ -60,7 +62,8 @@ export function render(container, params, ctx) {
   });
   const storeError = h('div', { class: 'field-error', role: 'alert' });
   const hint = review.result.storeNameHint;
-  const warnings = review.result.warnings || [];
+  // チラシを使えない構成では、存在しない「チラシ」モードを案内しない（レビュー P3 L-12）
+  const warnings = (review.result.warnings || []).map((w) => (w === FLYER_IN_TAG_WARNING && !ctx.features.has('flyer') ? FLYER_DISABLED_MESSAGE : w));
 
   // [P3] チラシ: チラシ期間（全品目の既定）を一括で指定・修正する
   let periodBox = null;
@@ -69,7 +72,17 @@ export function render(container, params, ctx) {
     const pStart = h('input', { type: 'date', class: 'input', id: 'review-period-start', value: review.period.start ?? '', 'aria-label': 'チラシ期間の開始日' });
     const pEnd = h('input', { type: 'date', class: 'input', id: 'review-period-end', value: review.period.end ?? '', 'aria-label': 'チラシ期間の終了日' });
     const onPeriod = () => {
-      review.period = { start: pStart.value || null, end: pEnd.value || null };
+      const next = { start: pStart.value || null, end: pEnd.value || null };
+      // 誤った期間を全品目に広げない（その場で検証。レビュー P3 L-6）
+      if (next.start && next.end && next.start > next.end) {
+        replace(periodError, '終了日は開始日以降にしてください');
+        return;
+      }
+      if (next.start && next.end && diffDays(next.start, next.end) > 62) {
+        replace(periodError, 'セール期間は最大 62 日です');
+        return;
+      }
+      review.period = next;
       items = applyPeriod(items, review.period);
       replace(periodError);
       persist();

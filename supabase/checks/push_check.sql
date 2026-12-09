@@ -73,6 +73,26 @@ exception when others then
   raise notice '2g. OK（更新自体が拒否）: % %', sqlstate, sqlerrm;
 end $$;
 
+-- 2h. 11 件目の登録で、いちばん古い購読（check-a）が消える
+do $$ declare n int; begin
+  select count(*) into n from public.push_subscriptions where endpoint = 'https://fcm.googleapis.com/fcm/send/check-a';
+  raise notice '2h. 最も古い購読 check-a の残り % 件（0 なら OK）', n;
+end $$;
+-- 2i. テスト通知の間隔制限: 1 回目 true、すぐの 2 回目 false
+do $$ declare a boolean; b boolean; begin
+  a := public.push_test_reserve();
+  b := public.push_test_reserve();
+  raise notice '2i. % / %（true / false なら OK）', a, b;
+end $$;
+-- 2j. mark_sales_seen(p_seen_at): 未来の時刻は now() に切り詰め、時刻は戻らない
+do $$ declare t1 timestamptz; t2 timestamptz; begin
+  perform public.mark_sales_seen(now() + interval '1 day');
+  select last_seen_sales_at into t1 from public.family_members where user_id = auth.uid();
+  perform public.mark_sales_seen(now() - interval '10 days');
+  select last_seen_sales_at into t2 from public.family_members where user_id = auth.uid();
+  raise notice '2j. % <= now() かつ % = %（なら OK）', t1, t1, t2;
+end $$;
+
 -- 3. B からは A の購読が見えない・消せない
 select set_config('request.jwt.claims',
   json_build_object('sub', '<B の user id>', 'role', 'authenticated', 'email', '<B のメール>')::text, true);
@@ -82,6 +102,19 @@ do $$ declare n int; begin
   delete from public.push_subscriptions where endpoint like 'https://fcm.googleapis.com/fcm/send/%';
   get diagnostics n = row_count;
   raise notice '3b. B が消せた A の購読 % 件（0 なら OK）', n;
+end $$;
+-- 3c. B が A の endpoint を別の鍵で登録しようとすると拒否される（付け替えの乗っ取り防止。レビュー P3 L-2）
+do $$ begin
+  perform public.register_push_subscription('https://fcm.googleapis.com/fcm/send/many-11', repeat('C', 87), repeat('c', 22), null);
+  raise notice '3c. NG: 別の鍵で A の購読を付け替えられてしまった';
+exception when others then
+  raise notice '3c. OK: % % (42501 なら OK)', sqlstate, sqlerrm;
+end $$;
+-- 3d. 同じ鍵（同じ端末の同じ購読）なら B に付け替わる
+do $$ declare u uuid; begin
+  perform public.register_push_subscription('https://fcm.googleapis.com/fcm/send/many-11', repeat('B', 87), repeat('a', 22), null);
+  select user_id into u from public.push_subscriptions where endpoint = 'https://fcm.googleapis.com/fcm/send/many-11';
+  raise notice '3d. 付け替え後の user_id = %（B の user id なら OK）', u;
 end $$;
 reset role;
 

@@ -34,11 +34,14 @@ export function normalizeModel(raw) {
  * - low（既定）: 2.5 系は thinkingBudget: 0、それ以外は thinkingLevel: 'low'
  * - 数値: thinkingBudget: 数値
  */
-export function thinkingConfigFor(model, setting) {
+export function thinkingConfigFor(model, setting, mode = 'tag') {
   const s = String(setting ?? '').trim().toLowerCase() || 'low';
   if (s === 'off') return null;
   if (/^\d+$/.test(s)) return { thinkingBudget: Number(s) };
   if (String(model).startsWith('gemini-2.5-')) return { thinkingBudget: 0 };
+  // チラシは出力が長いので、既定（low）では thinking を最小にして出力と時間に回す（レビュー P3 L-13）。
+  // モデルが minimal に未対応なら 400（thinking）→ thinkingConfig を外して 1 回再試行する
+  if (mode === 'flyer') return { thinkingLevel: 'minimal' };
   return { thinkingLevel: 'low' };
 }
 
@@ -54,7 +57,7 @@ export function buildGeminiRequest({ mode, mimeType, data, today, model = DEFAUL
     responseMimeType: 'application/json',
     responseSchema: withOrdering ? RESPONSE_SCHEMA : schemaWithoutOrdering(),
   };
-  const tc = withThinking ? thinkingConfigFor(model, thinking) : null;
+  const tc = withThinking ? thinkingConfigFor(model, thinking, mode) : null;
   if (tc) generationConfig.thinkingConfig = tc;
   return {
     systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
@@ -173,7 +176,7 @@ export async function callGemini(o) {
       return { ok: true, text: r.text, truncated: r.truncated, attempts };
     }
     if (res.status === 400) {
-      if (withThinking && !retriedThinking && isThinkingError(json, text) && thinkingConfigFor(o.model, o.thinking)) {
+      if (withThinking && !retriedThinking && isThinkingError(json, text) && thinkingConfigFor(o.model, o.thinking, o.mode)) {
         retriedThinking = true;
         withThinking = false;
         log.log?.('gemini: retry without thinkingConfig');

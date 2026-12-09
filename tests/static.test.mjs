@@ -179,8 +179,8 @@ test('0003_push.sql: RLS・最小権限（購読は select/delete のみ、登�
 
 test('sw.js: push / notificationclick を持ち、fetch ハンドラ・キャッシュは持たない', () => {
   const sw = read(join(root, 'public', 'sw.js'));
-  assert.match(sw, /addEventListener\('push'/);
-  assert.match(sw, /addEventListener\('notificationclick'/);
+  assert.match(sw, /addEventListener\('push', onPush\)/);
+  assert.match(sw, /addEventListener\('notificationclick', onNotificationClick\)/);
   assert.match(sw, /event\.waitUntil\(self\.registration\.showNotification/);
   assert.ok(!/addEventListener\(\s*['"]fetch/.test(sw));
   assert.ok(!/caches\./.test(sw));
