@@ -1,0 +1,14 @@
+{"period_start":"2026-12-12","period_end":"2026-12-12","store_name":"フレッシュあおば","image_kind":"flyer","items":[
+{"name":"キャベツ","price_incl_tax":159,"price_excl_tax":148,"is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.95},
+{"name":"にんじん","price_incl_tax":138,"price_excl_tax":128,"quantity":3,"unit":"本","is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.95},
+{"name":"玉ねぎ","price_incl_tax":170,"price_excl_tax":158,"quantity":3,"unit":"個","is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.95},
+{"name":"トマト","price_incl_tax":321,"price_excl_tax":298,"quantity":1,"unit":"パック","is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.95},
+{"name":"鶏むね肉","price_incl_tax":73,"price_excl_tax":68,"is_per_100g":true,"is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.95},
+{"name":"合挽ミンチ","price_incl_tax":138,"price_excl_tax":128,"is_per_100g":true,"is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.95},
+{"name":"ぶりの切身","price_incl_tax":429,"price_excl_tax":398,"is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.95},
+{"name":"ヨーグルト","price_incl_tax":149,"price_excl_tax":138,"quantity":400,"unit":"g","is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.95},
+{"name":"冷凍うどん","price_incl_tax":213,"price_excl_tax":198,"is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","conditions":"お一人様2点限り","confidence":0.95},
+{"name":"コーヒー","price_incl_tax":159,"price_excl_tax":148,"quantity":1.5,"unit":"L","is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.95},
+{"name":"米","price_incl_tax":2678,"price_excl_tax":2480,"quantity":5,"unit":"kg","is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.95},
+{"name":"洗濯洗剤 詰替","price_incl_tax":272,"price_excl_tax":248,"quantity":1,"unit":"袋","is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.95}
+]}

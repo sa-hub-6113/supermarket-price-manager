@@ -1,0 +1,10 @@
+{"period_start":"2026-12-12","period_end":"2026-12-12","store_name":"フレッシュあおば","image_kind":"flyer","items":[
+{"name":"キャベツ","price_incl_tax":159,"price_excl_tax":148,"is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.95},
+{"name":"にんじん","price_incl_tax":138,"price_excl_tax":128,"quantity":3,"unit":"本","is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.95},
+{"name":"玉ねぎ","price_incl_tax":170,"price_excl_tax":158,"quantity":3,"unit":"個","is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.95},
+{"name":"トマト","price_incl_tax":321,"price_excl_tax":298,"quantity":1,"unit":"パック","is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.95},
+{"name":"鶏むね肉","is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.3},
+{"name":"合挽ミンチ","is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.3},
+{"name":"ぶりの切身","is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.3},
+{"name":"ヨーグルト","quantity":400,"unit":"g","is_sale":true,"sale_start":"2026-12-12","sale_end":"2026-12-12","confidence":0.3}
+]}

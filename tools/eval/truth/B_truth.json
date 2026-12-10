@@ -1,0 +1,102 @@
+{
+ "store_name": "フレッシュあおば",
+ "period_start": "2026-12-12",
+ "period_end": "2026-12-12",
+ "items": [
+  {
+   "name": "キャベツ",
+   "is_sale": true,
+   "price_excl_tax": 148,
+   "price_incl_tax": 159,
+   "quantity": 1,
+   "unit": "個"
+  },
+  {
+   "name": "にんじん",
+   "is_sale": true,
+   "price_excl_tax": 128,
+   "price_incl_tax": 138,
+   "quantity": 3,
+   "unit": "本"
+  },
+  {
+   "name": "玉ねぎ",
+   "is_sale": true,
+   "price_excl_tax": 158,
+   "price_incl_tax": 170,
+   "quantity": 3,
+   "unit": "個"
+  },
+  {
+   "name": "トマト",
+   "is_sale": true,
+   "price_excl_tax": 298,
+   "price_incl_tax": 321,
+   "quantity": 1,
+   "unit": "パック"
+  },
+  {
+   "name": "鶏むね肉",
+   "is_sale": true,
+   "is_per_100g": true,
+   "price_excl_tax": 68,
+   "price_incl_tax": 73
+  },
+  {
+   "name": "合挽ミンチ",
+   "is_sale": true,
+   "is_per_100g": true,
+   "price_excl_tax": 128,
+   "price_incl_tax": 138
+  },
+  {
+   "name": "ぶりの切身",
+   "is_sale": true,
+   "price_excl_tax": 398,
+   "price_incl_tax": 429,
+   "quantity": 2,
+   "unit": "個"
+  },
+  {
+   "name": "ヨーグルト 400g",
+   "is_sale": true,
+   "price_excl_tax": 138,
+   "price_incl_tax": 149,
+   "quantity": 400,
+   "unit": "g"
+  },
+  {
+   "name": "冷凍うどん",
+   "is_sale": true,
+   "price_excl_tax": 198,
+   "price_incl_tax": 213,
+   "quantity": 5,
+   "unit": "袋",
+   "conditions": "お一人様2点限り"
+  },
+  {
+   "name": "コーヒー 1.5L",
+   "is_sale": true,
+   "price_excl_tax": 148,
+   "price_incl_tax": 159,
+   "quantity": 1.5,
+   "unit": "L"
+  },
+  {
+   "name": "米 5kg",
+   "is_sale": true,
+   "price_excl_tax": 2480,
+   "price_incl_tax": 2678,
+   "quantity": 5,
+   "unit": "kg"
+  },
+  {
+   "name": "洗濯洗剤 詰替",
+   "is_sale": true,
+   "price_excl_tax": 248,
+   "price_incl_tax": 272,
+   "quantity": 1,
+   "unit": "袋"
+  }
+ ]
+}

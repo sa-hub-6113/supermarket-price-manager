@@ -1,0 +1,10 @@
+{"period_start":"2026-12-10","period_end":"2026-12-13","store_name":"みどりマート 駅前店","image_kind":"flyer","items":[
+{"name":"北海道産 男爵いも","price_incl_tax":213,"price_excl_tax":198,"quantity":1,"unit":"袋","is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95},
+{"name":"国産 白菜 1/2カット","price_incl_tax":105,"price_excl_tax":98,"is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95},
+{"name":"長崎県産 みかん","price_incl_tax":753,"price_excl_tax":698,"quantity":1.5,"unit":"kg","is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95},
+{"name":"バナナ","price_incl_tax":149,"price_excl_tax":138,"is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95},
+{"name":"国産 若鶏もも肉","price_incl_tax":105,"price_excl_tax":98,"is_per_100g":true,"is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.75},
+{"name":"豚バラ薄切り","price_incl_tax":170,"price_excl_tax":158,"is_per_100g":true,"is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.75},
+{"name":"牛こま切れ","price_incl_tax":257,"price_excl_tax":238,"is_per_100g":true,"is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.75},
+{"name":"生さけ切身","price_incl_tax":138,"price_excl_tax":128,"is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.75}
+]}

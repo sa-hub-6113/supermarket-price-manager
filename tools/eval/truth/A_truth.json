@@ -1,0 +1,132 @@
+{
+ "store_name": "みどりマート 駅前店",
+ "period_start": "2026-12-10",
+ "period_end": "2026-12-13",
+ "items": [
+  {
+   "name": "北海道産 男爵いも",
+   "is_sale": true,
+   "price_excl_tax": 198,
+   "price_incl_tax": 213,
+   "quantity": 1,
+   "unit": "袋"
+  },
+  {
+   "name": "国産 白菜",
+   "is_sale": true,
+   "price_excl_tax": 98,
+   "price_incl_tax": 105,
+   "quantity": null,
+   "unit": null
+  },
+  {
+   "name": "長崎県産 みかん",
+   "is_sale": true,
+   "price_excl_tax": 698,
+   "price_incl_tax": 753,
+   "quantity": 1.5,
+   "unit": "kg"
+  },
+  {
+   "name": "バナナ",
+   "is_sale": true,
+   "price_excl_tax": 138,
+   "price_incl_tax": 149,
+   "quantity": null,
+   "unit": null
+  },
+  {
+   "name": "国産 若鶏もも肉",
+   "is_sale": true,
+   "is_per_100g": true,
+   "price_excl_tax": 98,
+   "price_incl_tax": 105
+  },
+  {
+   "name": "豚バラ薄切り",
+   "is_sale": true,
+   "is_per_100g": true,
+   "price_excl_tax": 158,
+   "price_incl_tax": 170
+  },
+  {
+   "name": "牛こま切れ",
+   "is_sale": true,
+   "is_per_100g": true,
+   "price_excl_tax": 238,
+   "price_incl_tax": 257
+  },
+  {
+   "name": "生さけ切身",
+   "is_sale": true,
+   "price_excl_tax": 128,
+   "price_incl_tax": 138,
+   "quantity": 1,
+   "unit": "個"
+  },
+  {
+   "name": "たまご Mサイズ",
+   "is_sale": true,
+   "price_excl_tax": 178,
+   "price_incl_tax": 192,
+   "quantity": 10,
+   "unit": "個",
+   "conditions": "お一人様1パック限り"
+  },
+  {
+   "name": "明治 おいしい牛乳",
+   "is_sale": true,
+   "price_excl_tax": 228,
+   "price_incl_tax": 246,
+   "quantity": 1000,
+   "unit": "ml"
+  },
+  {
+   "name": "木綿豆腐",
+   "is_sale": true,
+   "price_excl_tax": 58,
+   "price_incl_tax": 62,
+   "quantity": 300,
+   "unit": "g"
+  },
+  {
+   "name": "納豆 3P",
+   "is_sale": true,
+   "price_excl_tax": 68,
+   "price_incl_tax": 73,
+   "quantity": 3,
+   "unit": "個"
+  },
+  {
+   "name": "食パン 6枚切",
+   "is_sale": true,
+   "price_excl_tax": 138,
+   "price_incl_tax": 149,
+   "quantity": 6,
+   "unit": "枚"
+  },
+  {
+   "name": "カップ麺 各種",
+   "is_sale": true,
+   "price_incl_tax": null,
+   "conditions": "よりどり3点298円"
+  },
+  {
+   "name": "サラダ油",
+   "is_sale": true,
+   "price_excl_tax": 298,
+   "price_incl_tax": 321,
+   "quantity": 1000,
+   "unit": "g",
+   "conditions": "会員様価格278円"
+  },
+  {
+   "name": "ティッシュ 5箱",
+   "is_sale": true,
+   "price_excl_tax": 298,
+   "price_incl_tax": 327,
+   "quantity": 5,
+   "unit": "個"
+  }
+ ]
+}

@@ -1,0 +1,18 @@
+{"period_start":"2026-12-10","period_end":"2026-12-13","store_name":"みどりマート 駅前店","image_kind":"flyer","items":[
+{"name":"北海道産 男爵いも","price_incl_tax":213,"price_excl_tax":198,"quantity":1,"unit":"袋","is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95},
+{"name":"国産 白菜 1/2カット","price_incl_tax":105,"price_excl_tax":98,"is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95},
+{"name":"長崎県産 みかん","price_incl_tax":753,"price_excl_tax":698,"quantity":1.5,"unit":"kg","is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95},
+{"name":"バナナ","price_incl_tax":149,"price_excl_tax":138,"is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95},
+{"name":"国産 若鶏もも肉","price_incl_tax":105,"price_excl_tax":98,"is_per_100g":true,"is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95},
+{"name":"豚バラ薄切り","price_incl_tax":170,"price_excl_tax":158,"is_per_100g":true,"is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95},
+{"name":"牛こま切れ","price_incl_tax":257,"price_excl_tax":238,"is_per_100g":true,"is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95},
+{"name":"生さけ切身","price_incl_tax":138,"price_excl_tax":128,"is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95},
+{"name":"たまご Mサイズ","price_incl_tax":192,"price_excl_tax":178,"quantity":10,"unit":"個","is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","conditions":"お一人様1パック限り","confidence":0.95},
+{"name":"おいしい牛乳","brand":"明治","price_incl_tax":246,"price_excl_tax":228,"quantity":1000,"unit":"ml","is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95},
+{"name":"木綿豆腐","price_incl_tax":62,"price_excl_tax":58,"quantity":300,"unit":"g","is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95},
+{"name":"納豆 3P","price_incl_tax":73,"price_excl_tax":68,"quantity":3,"unit":"個","is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95},
+{"name":"食パン","price_incl_tax":149,"price_excl_tax":138,"quantity":6,"unit":"枚","is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95},
+{"name":"カップ麺 各種","quantity":1,"unit":"個","is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","conditions":"よりどり3点298円","confidence":0.9},
+{"name":"サラダ油","price_incl_tax":321,"price_excl_tax":298,"quantity":1000,"unit":"g","is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","conditions":"会員様価格278円","confidence":0.95},
+{"name":"ティッシュ 5箱","price_incl_tax":327,"price_excl_tax":298,"is_sale":true,"sale_start":"2026-12-10","sale_end":"2026-12-13","confidence":0.95}
+]}
